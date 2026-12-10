@@ -2,37 +2,103 @@
 
 > Shared team memory for AI coding tools: save it once, look it up over MCP instead of guessing.
 
-A shared team memory: save reels, social posts, articles, docs, UI references and skill
-files from your phone; HyperMind extracts their content into a vector database (Qdrant, with app data in Neon Postgres), shows it
-as a library and a map, and lets AI coding tools (OpenCode, Kiro) look things up over MCP
-instead of guessing.
+🏆 **1st place, Niral Open 24-hour Hackathon (2026).**
 
-## What HyperMind does
+Teams lose useful knowledge in chats and bookmarks: a reel that explains a pattern, a docs page, a UI reference, a skill file. HyperMind lets anyone on the team save these from their phone or the web. A worker extracts the content, embeds it into a vector database, and AI coding tools (OpenCode, Kiro) look it up over **MCP** before they write code.
 
-* Saves reels, social posts, articles, docs pages, UI references and skill files from a phone.
-* Extracts their content into Qdrant (vectors) with app data in Neon Postgres.
-* Shows saved items as a library and a map.
-* Serves saved content to AI coding tools (OpenCode, Kiro) over MCP.
+## What works today
 
-## Folders
+- **Save from anywhere.** iOS app with a Share Extension, Android app with a share intent, and a web app. Save links, notes and tags; duplicates are detected per team.
+- **Extraction pipeline.** A Python worker turns each item into searchable text:
+  - articles, docs and pages with trafilatura, keeping code blocks and heading structure;
+  - reels and videos with yt-dlp, faster-whisper transcription (or ElevenLabs Scribe) and frame capture;
+  - Instagram posts, GitHub repositories and OCR on images.
+- **Hybrid search.** Dense vectors plus BM25 in Qdrant, merged with reciprocal-rank fusion, with image search over SigLIP 2 embeddings. Every query is scoped to the caller's team.
+- **MCP server for AI agents.** Seven tools: `ground`, `find_skill`, `find_docs`, `find_references`, `search`, `get_item` and `save`, served over Streamable HTTP with per-developer tokens.
+- **Live updates.** Server-sent events tell the apps when an item becomes ready.
+- **Knowledge map.** Saved items are laid out as a map of related topics.
 
-| Folder | Contents |
-|--------|----------|
-| [`problem-statement/`](docs/problem-statement/) | Problem statement — LaTeX source and PDF |
-| [`architecture/`](docs/architecture/README.md) | System architecture — LaTeX summary PDF, detailed specs (01–04, 10–12), decision records |
-| [`docs/`](docs/README.md) | Product and implementation docs — overview, ingestion, MCP, iOS, Android, web, team plan, demo, open decisions |
-| [`research/`](docs/research/) | Research PDFs that led to the idea (open-problems summary, problem selection, links/reels idea) |
+## Architecture
 
-Code and contract folders: `api/` (OpenAPI), `db/` (migrations), `apps/` (iOS, Android, web), `services/` (Rust API, Python worker), `tools/`. They hold placeholders until implementation starts; see [`architecture/11-repo-and-bazel.md`](docs/architecture/11-repo-and-bazel.md).
+```text
+ iOS / Android / Web apps          AI coding tools (OpenCode, Kiro)
+            │ REST + SSE                     │ MCP (Streamable HTTP)
+            ▼                                ▼
+      ┌────────────────────────────────────────────┐
+      │  Rust API (Axum, sqlx, rmcp)               │
+      │  auth · items · search · map · MCP · SSE   │
+      └───────┬───────────────────────┬────────────┘
+              │                       │ /internal/embed
+        Neon Postgres           ┌─────▼──────────────────────────┐
+     (items, chunks, teams) ◄───┤ Python worker (FastAPI)        │
+              ▲                 │ job loop · extractors ·        │
+              │                 │ Whisper · OCR · fastembed      │
+          Qdrant  ◄─────────────┤ (granite text, SigLIP 2 images)│
+     (vectors, read-only        └────────────────────────────────┘
+      key for the API)
+```
 
-Setup: copy `.env.example` to `.env` and fill it in (`.env` is git-ignored). JavaScript tooling uses bun. Bazel 9.3.3 is pinned in `.bazelversion`.
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| [`services/api/`](services/api/README.md) | Rust API: Axum REST, SSE and the MCP server |
+| [`services/worker/`](services/worker/README.md) | Python worker: job loop, extractors, embeddings, map job |
+| [`apps/ios/`](apps/ios/README.md) | SwiftUI app and Share Extension |
+| [`apps/android/`](apps/android/README.md) | Kotlin + Jetpack Compose app with share intent |
+| [`apps/web/`](apps/web/README.md) | React + Vite + TypeScript web app |
+| [`api/openapi.yaml`](api/openapi.yaml) | API contract |
+| [`db/migrations/`](db/migrations/) | Postgres schema |
+| [`docs/`](docs/README.md) | Product, ingestion, MCP and app specs; [architecture](docs/architecture/README.md) and decision records |
+
+## Tech stack
+
+- **API:** Rust, Axum, Tokio, sqlx, rmcp (MCP), qdrant-client
+- **Worker:** Python 3.11, FastAPI, fastembed, faster-whisper, yt-dlp, trafilatura, PyAV
+- **Data:** Neon Postgres, Qdrant Cloud, Cloudflare R2 (optional, for frames and thumbnails)
+- **Apps:** SwiftUI, Kotlin/Jetpack Compose, React + Vite + Tailwind CSS
+- **Build:** Bazel (bzlmod), bun, uv, Cargo
+
+## Getting started
+
+Copy `.env.example` to `.env` and fill it in (`.env` is git-ignored). You need a Neon database, a Qdrant cluster and a long random `INTERNAL_KEY`.
+
+```sh
+# 1. Worker (127.0.0.1:8081)
+cd services/worker
+uv sync
+uv run --env-file ../../.env python -m hypermind_worker.qdrant_setup   # once
+uv run --env-file ../../.env hypermind-worker
+
+# 2. API (127.0.0.1:8080)
+cd services/api
+cargo run
+
+# 3. Web app (http://127.0.0.1:3000)
+cd apps/web
+bun install
+bun run dev
+```
+
+The mobile apps are covered in [`apps/ios/`](apps/ios/README.md) and [`apps/android/`](apps/android/README.md). To connect an AI coding tool over MCP, see [docs/06-mcp-and-agents.md](docs/06-mcp-and-agents.md).
+
+### Tests
+
+```sh
+cd services/api && cargo test
+cd services/worker && uv run pytest
+```
 
 ## Status
 
-Documentation phase. Open decisions and facts still to verify:
-[`docs/15-open-decisions.md`](docs/15-open-decisions.md).
+Working end to end in development: saving, extraction, hybrid search, MCP tools and the three apps. Still in progress:
 
+- production sign-in (development tokens are used today);
+- file and image uploads from the apps;
+- the map and MCP-token screens in the web app.
+
+Open items are tracked in [docs/15-open-decisions.md](docs/15-open-decisions.md).
 
 ## License
 
-HyperMind's source code is licensed under the Apache License 2.0. See [`LICENSE`](LICENSE).
+Apache License 2.0. See [`LICENSE`](LICENSE).
