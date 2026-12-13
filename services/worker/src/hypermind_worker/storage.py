@@ -47,6 +47,17 @@ def upload(key: str, path: Path, content_type: str = "image/jpeg") -> None:
     _s3().upload_file(str(path), os.environ["STORAGE_BUCKET"], key, ExtraArgs={"ContentType": content_type})
 
 
+def upload_bytes(key: str, data: bytes, content_type: str = "application/json") -> None:
+    _s3().put_object(Bucket=os.environ["STORAGE_BUCKET"], Key=key, Body=data, ContentType=content_type)
+
+
+def download(key: str, path: Path) -> None:
+    """Uploaded files (`hypermind/<team>/uploads/...`) are fetched to a temp file for processing."""
+    if not key.startswith(PREFIX + "/"):
+        raise ValueError("refusing a key outside the hypermind/ prefix")
+    _s3().download_file(os.environ["STORAGE_BUCKET"], key, str(path))
+
+
 def delete(keys: list[str]) -> None:
     """Best effort: a failed delete only leaves an orphan file, never breaks processing."""
     keys = [k for k in keys if k and k.startswith(PREFIX + "/")]

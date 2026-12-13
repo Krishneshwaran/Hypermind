@@ -11,6 +11,7 @@ import hmac
 import os
 from contextlib import asynccontextmanager
 from typing import Annotated, Callable, Literal
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
@@ -31,6 +32,21 @@ class GenerateRequest(BaseModel):
     system: Annotated[str, Field(max_length=8000)]
     prompt: Annotated[str, Field(min_length=1, max_length=MAX_PROMPT_CHARS)]
     max_tokens: Annotated[int, Field(ge=16, le=8000)] = 4000
+
+
+class TextCheckRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    text: Annotated[str, Field(min_length=1, max_length=200_000)]
+    type_hint: str | None = None
+
+
+class ForgetRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    team_id: UUID
+    item_ids: Annotated[list[UUID], Field(min_length=1, max_length=5000)]
+    storage_keys: Annotated[list[str], Field(max_length=200_000)] = []
 
 
 class EmbedRequest(BaseModel):
@@ -106,6 +122,33 @@ def create_app(internal_key: str, embedder_factory: Callable[[], Embedder]) -> F
                                              max_tokens=body.max_tokens))
         return {"text": text}
 
+    # Text checks before saving (docs/16 section 7, D37): names of secrets found, never values.
+    @app.post("/internal/text/check", dependencies=[Depends(require_key)])
+    def text_check(body: TextCheckRequest) -> dict[str, object]:
+        from hypermind_worker import textitems
+
+        return {"secrets": textitems.find_secrets(body.text), "kind": textitems.detect_kind(body.text, body.type_hint),
+                "links": textitems.extract_links(body.text, 20)}
+
+    # Forget (docs/17 section 7.2): the API deletes rows; vectors and files need the worker's keys.
+    @app.post("/internal/forget", dependencies=[Depends(require_key)])
+    def forget(body: ForgetRequest, request: Request) -> dict[str, object]:
+        from hypermind_worker import storage
+        from hypermind_worker.jobs import CHUNKS, IMAGES, ITEMS
+        from qdrant_client import models
+
+        qdrant = getattr(request.app.state, "qdrant", None)
+        if qdrant is None:
+            raise HTTPException(status_code=503, detail={"code": "unavailable", "message": "vector store not connected"})
+        ids = [str(i) for i in body.item_ids]
+        flt = models.Filter(must=[models.FieldCondition(key="team_id", match=models.MatchValue(value=str(body.team_id))),
+                                  models.FieldCondition(key="item_id", match=models.MatchAny(any=ids))])
+        for col in (CHUNKS, IMAGES, ITEMS):
+            qdrant.delete(col, points_selector=models.FilterSelector(filter=flt), wait=True)
+        prefix = f"{storage.PREFIX}/{body.team_id}/"
+        storage.delete([k for k in body.storage_keys if k.startswith(prefix)])
+        return {"deleted": len(ids)}
+
     return app
 
 
@@ -127,6 +170,7 @@ def main() -> None:
     stop = threading.Event()
     if os.environ.get("WORKER_JOBS", "1") != "0":
         qdrant = QdrantClient(url=os.environ["QDRANT_URL"], api_key=os.environ["QDRANT_API_KEY"], timeout=30)
+        app.state.qdrant = qdrant  # used by /internal/forget
         threading.Thread(target=run_forever, args=(os.environ["DATABASE_URL"], qdrant, embedder, stop),
                          name="job-loop", daemon=True).start()
 

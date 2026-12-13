@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -12,6 +13,7 @@ from urllib.parse import urlsplit
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Json
 from qdrant_client import QdrantClient, models
 
 from hypermind_worker.embeddings import Embedder
@@ -24,7 +26,7 @@ from hypermind_worker.extract import (
     split_paragraphs,
     split_sections,
 )
-from hypermind_worker import github, llm, media, social, storage
+from hypermind_worker import github, media, pipeline, social, storage
 from hypermind_worker.links import FetchError, classify_url, fetch, normalize_url, url_hash
 
 log = logging.getLogger("hypermind.jobs")
@@ -53,44 +55,6 @@ class UnsupportedType(Exception):
     pass
 
 
-@dataclass
-class VisionSetting:
-    """The team's choice in Settings: describe reel frames with this provider and model."""
-    provider: str
-    model: str
-
-
-def team_vision(conn: psycopg.Connection, team_id: str) -> VisionSetting | None:
-    """Frame descriptions are on only if the team enabled them and picked a provider and model."""
-    try:
-        row = conn.execute(
-            "SELECT llm_provider, llm_model FROM team_settings "
-            "WHERE team_id = %s AND frame_descriptions AND llm_provider IS NOT NULL AND llm_model IS NOT NULL",
-            (team_id,),
-        ).fetchone()
-    except psycopg.errors.UndefinedTable:  # migration 0007 not applied yet
-        return None
-    return VisionSetting(row["llm_provider"], row["llm_model"]) if row else None
-
-
-def describe_frames(frames: list, caption: str | None, vision: VisionSetting, notes: list[str]) -> int:
-    """Fills `frame.description` for each frame. A failing provider never fails the item: the
-    first error stops further calls and is noted on the item. Returns how many were described."""
-    done = 0
-    for f in frames:
-        try:
-            f.description = llm.describe_frame(vision.provider, vision.model, f.path, caption)
-            done += 1
-        except llm.LlmError as e:
-            notes.append(f"Frame descriptions skipped: {e}")
-            break
-        except Exception:
-            log.exception("describing frame %s failed", f.path.name)
-            notes.append("Frame descriptions skipped after an error")
-            break
-    return done
-
-
 def team_filter(team_id: str, item_id: str | None = None) -> models.Filter:
     must = [models.FieldCondition(key="team_id", match=models.MatchValue(value=team_id))]
     if item_id:
@@ -103,21 +67,33 @@ def claim(conn: psycopg.Connection) -> dict | None:
         return conn.execute(CLAIM_SQL).fetchone()
 
 
-def extract_item(item: dict, vision: VisionSetting | None = None) -> tuple[Extracted, str | None]:
-    """Returns the extraction and the normalised final URL (None for text-only items)."""
+def extract_item(conn: psycopg.Connection | None, item: dict, cfg: pipeline.TeamConfig | None = None) -> tuple[Extracted, str | None]:
+    """Returns the extraction and the normalised final URL (None for text and uploads)."""
+    cfg = cfg or pipeline.TeamConfig()
     if item["source_kind"] == "text":
         text = item["shared_text"] or ""
-        if item["type_hint"] == "skill":
-            return extract_skill(text), None
-        return Extracted("page", note_title(text), None, None, [], "full" if text else "failed"), None
-    if item["source_kind"] != "url":
-        raise UnsupportedType("Uploaded files are not processed yet")
+        if not text.strip():
+            return Extracted("page", None, None, None, [], "failed", "The text was empty"), None
+        language = (item.get("source_meta") or {}).get("language") if isinstance(item.get("source_meta"), dict) else None
+        return pipeline.extract_text(text, item["type_hint"], cfg, language), None
+    if item["source_kind"] == "upload":
+        if conn is None or not item.get("upload_id"):
+            raise UnsupportedType("Upload is missing")
+        up = conn.execute("SELECT storage_key, filename, content_type FROM uploads WHERE id = %s AND team_id = %s AND completed",
+                          (item["upload_id"], item["team_id"])).fetchone()
+        if up is None:
+            raise UnsupportedType("The uploaded file was not found")
+        if not storage.enabled():
+            raise UnsupportedType("File storage is not configured on the server")
+        return pipeline.extract_upload(up, cfg, item.get("note")), None
     norm = item["url_normalized"] or normalize_url(item["url"])
     item_type = item["type_hint"] or classify_url(norm)
     host = urlsplit(norm).hostname or ""
     if item_type in MEDIA_TYPES or (item_type == "social_post" and host == "instagram.com"):
         # Instagram /p/ posts become reels when the post is a video (05 section 3, stage 1).
-        return extract_media(norm, "reel" if item_type == "social_post" else item_type, vision), norm
+        return pipeline.extract_reel(norm, "reel" if item_type == "social_post" else item_type, cfg), norm
+    if item_type == "audio":
+        return pipeline.extract_audio_url(norm, cfg), norm
     if item_type == "repo":
         return github.extract_repo(norm), norm
     if item_type == "social_post" and social.is_social(norm):
@@ -129,47 +105,10 @@ def extract_item(item: dict, vision: VisionSetting | None = None) -> tuple[Extra
         raise UnsupportedType("Only web pages are processed so far")
     html = res.body.decode("utf-8", errors="replace")
     final_norm = normalize_url(res.final_url)
-    return extract_web(html, final_norm, item_type), final_norm
-
-
-def extract_media(url: str, item_type: str, vision: VisionSetting | None = None) -> Extracted:
-    """Reel or video: caption, transcript windows with timestamps, OCR of frames (05 sections 4.4-4.5),
-    and, when the team turned it on in Settings, a vision-model description of each frame."""
-    try:
-        m, workdir = media.fetch_media(url, item_type)
-    except media.MediaError as e:
-        if e.retryable:
-            raise FetchError(e.user_message, retryable=True) from e
-        # Keep what the share gave us (shared text, note) in the metadata chunk: partial, not failed.
-        return Extracted(item_type, None, None, None, [], "partial", e.user_message)
-    if not m.has_video:
-        item_type = "social_post"  # an Instagram photo post, not a reel
-    window = media.VIDEO_WINDOW_S if item_type == "video" else media.REEL_WINDOW_S
-    parts: list[Part] = []
-    if m.description and m.description.strip():
-        parts += [Part("caption", c) for c in split_paragraphs(m.description.strip())]
-    parts += [Part("transcript", w.text, None, w.start_ms, w.end_ms) for w in media.windows(m.cues, window)]
-    seen: set[str] = set()
-    for f in m.frames:  # one OCR chunk per frame, repeated on-screen text only once
-        text = f.ocr_text.strip()
-        if sum(ch.isalpha() for ch in text) >= 3 and text not in seen:  # skip noise like "000000"
-            seen.add(text)
-            parts.append(Part("ocr", text, None, f.frame_ms, f.frame_ms))
-    notes = list(m.notes)
-    described = describe_frames(m.frames, m.description, vision, notes) if vision else 0
-    parts += [Part("visual", f.description, None, f.frame_ms, f.frame_ms) for f in m.frames if f.description]
-    spoken_or_shown = bool(m.cues) or bool(seen) or described > 0
-    status = "full" if spoken_or_shown and m.description else ("partial" if parts or m.title else "failed")
-    if not m.cues and item_type == "reel":
-        notes.append("No speech found in this reel; using caption and on-screen text")
-    date = f"{m.upload_date[:4]}-{m.upload_date[4:6]}-{m.upload_date[6:]}" if m.upload_date and len(m.upload_date) == 8 else None
-    # Instagram titles are generic ("Video by <account>"); the caption's first line says more.
-    title = m.title
-    if (not title or title.lower().startswith(("video by ", "post by "))) and m.description:
-        title = note_title(m.description) or title
-    return Extracted(item_type, title, m.uploader, date, parts, status, "; ".join(notes) or None,
-                     int(m.duration_s * 1000) if m.duration_s else None, m.frames, workdir)
-
+    ex = extract_web(html, final_norm, item_type)
+    if cfg.llm and cfg.summaries and ex.parts:
+        ex = pipeline._finish(ex, cfg, ex.item_type, "\n".join(p.content for p in ex.parts)[:30_000], [ex.error] if ex.error else [])
+    return ex, final_norm
 
 def extract_skill(markdown: str) -> Extracted:
     """Skill file saved as text: one skill_section chunk per heading (05 section 4.3)."""
@@ -190,46 +129,91 @@ def note_title(text: str, limit: int = 80) -> str | None:
     return (cut or line[:limit]) + "…"
 
 
+# Chunk kinds that need a migration, and their stand-in on an older schema.
+KIND_FALLBACK = {8: {}, 7: {"segment": "transcript", "summary": "body"},
+                 6: {"segment": "transcript", "summary": "body", "visual": "body"}}
+TYPE_FALLBACK = {"audio": "page", "note": "page", "snippet": "page"}
+
+
 def build_parts(item: dict, ex: Extracted, domain: str | None) -> list[Part]:
     parts = list(ex.parts)
-    if item["source_kind"] == "text" and item["shared_text"] and ex.item_type != "skill":
-        parts = [Part("body", item["shared_text"])]
-    parts.append(metadata_part(ex.title, domain, ex.author, item["tags"] or [], item["note"], item["shared_text"]))
+    parts.append(metadata_part(ex.title, domain, ex.author, item["tags"] or [], item["note"],
+                               item["shared_text"] if item["source_kind"] != "text" else None))
     return [p for p in parts if p.content.strip()]
+
+
+def qdrant_meta(ex: Extracted, published: datetime | None) -> dict:
+    """Filterable reel / audio details copied to every point (docs/16 section 8, V36)."""
+    m = ex.source_meta or {}
+    out = {"published_ts": int(published.timestamp()) if published else None,
+           "creator": (m.get("creator_handle") or m.get("creator") or ex.author or None),
+           "hashtags": m.get("hashtags") or None, "has_music": m.get("has_music"), "language": m.get("language")}
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def store(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedder, item: dict,
           ex: Extracted, final_norm: str | None) -> int:
     team, item_id = str(item["team_id"]), str(item["id"])
+    level = pipeline.schema_level(conn)
     domain = urlsplit(final_norm).hostname if final_norm else None
     parts = build_parts(item, ex, domain)
+    kinds = KIND_FALLBACK.get(level, KIND_FALLBACK[6])
+    item_type = TYPE_FALLBACK.get(ex.item_type, ex.item_type) if level < 8 else ex.item_type
     chunk_vecs = embedder.embed_documents([(p.heading + "\n" if p.heading else "") + p.content for p in parts])
     item_vec = embedder.embed_documents([map_document(ex.title, item["note"], parts)])[0]
     frame_vecs = embedder.embed_images([str(f.path) for f in ex.frames])
-    # Upload frames before the database transaction; the first frame is also the thumbnail.
+
+    # Files before the database transaction: frames, cover, raw JSON, kept original.
+    use_storage = storage.enabled()
     frame_keys: list[str | None] = [None] * len(ex.frames)
-    if ex.frames and storage.enabled():
-        frame_keys = [storage.new_key(team, item_id) for _ in ex.frames]
-        for f, key in zip(ex.frames, frame_keys):
-            storage.upload(key, f.path)
-    thumbnail_key = frame_keys[0] if frame_keys else None
+    cover_key = raw_key = original_key = None
+    if use_storage:
+        frame_keys = []
+        for f in ex.frames:
+            ext = f.path.suffix.lstrip(".") or "jpg"
+            key = storage.new_key(team, item_id, ext)
+            storage.upload(key, f.path, "image/webp" if ext == "webp" else "image/jpeg")
+            frame_keys.append(key)
+        if ex.cover:
+            cover_key = storage.new_key(team, item_id, "webp")
+            storage.upload(cover_key, ex.cover, "image/webp")
+        if ex.raw:
+            raw_key = storage.new_key(team, item_id, "json")
+            storage.upload_bytes(raw_key, json.dumps(ex.raw, default=str, ensure_ascii=False).encode())
+        if ex.keep_file:
+            path, ctype = ex.keep_file
+            original_key = storage.new_key(team, item_id, path.suffix.lstrip(".") or "bin")
+            storage.upload(original_key, path, ctype)
+    original_key = original_key or ex.original_key
+    thumbnail_key = cover_key or next((k for k in frame_keys if k), None)
+    published = _date(ex.published_at)
+    source_meta = {**(ex.source_meta or {}), **({"raw_key": raw_key} if raw_key else {})}
 
     # 1. Neon rows (replace earlier chunks of this item on retry).
     with conn.transaction():
         conn.execute("DELETE FROM chunks WHERE item_id = %s AND team_id = %s", (item_id, team))
-        chunk_ids = [
-            conn.execute(
-                "INSERT INTO chunks (item_id, team_id, ord, kind, heading, content, start_ms, end_ms) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
-                (item_id, team, i, p.kind, p.heading, p.content, p.start_ms, p.end_ms),
-            ).fetchone()["id"]
-            for i, p in enumerate(parts)
-        ]
-        # Frames: OCR text + vector always; the JPEG goes to object storage when configured (V4).
+        chunk_ids = []
+        for i, p in enumerate(parts):
+            kind = kinds.get(p.kind, p.kind)
+            if level >= 8:
+                row = conn.execute(
+                    "INSERT INTO chunks (item_id, team_id, ord, kind, heading, content, start_ms, end_ms, speaker) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                    (item_id, team, i, kind, p.heading, p.content, p.start_ms, p.end_ms, p.speaker)).fetchone()
+            else:
+                row = conn.execute(
+                    "INSERT INTO chunks (item_id, team_id, ord, kind, heading, content, start_ms, end_ms) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                    (item_id, team, i, kind, p.heading, p.content, p.start_ms, p.end_ms)).fetchone()
+            chunk_ids.append(row["id"])
         old_keys = [r["storage_key"] for r in conn.execute(
             "SELECT storage_key FROM images WHERE item_id = %s AND team_id = %s AND storage_key IS NOT NULL", (item_id, team))]
         old_keys += [r["thumbnail_key"] for r in conn.execute(
             "SELECT thumbnail_key FROM items WHERE id = %s AND team_id = %s AND thumbnail_key IS NOT NULL", (item_id, team))]
+        if level >= 8:
+            old = conn.execute("SELECT source_meta->>'raw_key' AS k FROM items WHERE id = %s AND team_id = %s",
+                               (item_id, team)).fetchone()
+            old_keys += [old["k"]] if old and old["k"] else []
         conn.execute("DELETE FROM images WHERE item_id = %s AND team_id = %s", (item_id, team))
         image_ids = [
             str(conn.execute(
@@ -239,24 +223,33 @@ def store(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedder, it
             ).fetchone()["id"])
             for f, key in zip(ex.frames, frame_keys)
         ]
-        conn.execute(
-            """UPDATE items SET type = %s, title = %s, author = %s, published_at = %s, source_domain = %s, duration_ms = %s, thumbnail_key = %s,
-                   url_normalized = COALESCE(url_normalized, %s),
-                   url_hash = COALESCE(url_hash, %s)
-               WHERE id = %s AND team_id = %s""",
-            (ex.item_type, ex.title, ex.author, _date(ex.published_at), domain, ex.duration_ms, thumbnail_key,
-             final_norm, url_hash(final_norm) if final_norm else None, item_id, team),
-        )
+        common = (item_type, ex.title, ex.author, published, domain, ex.duration_ms, thumbnail_key,
+                  ex.summary, Json(ex.card) if ex.card else None)
+        if level >= 8:
+            conn.execute(
+                """UPDATE items SET type = %s, title = %s, author = %s, published_at = %s, source_domain = %s, duration_ms = %s,
+                       thumbnail_key = %s, summary = %s, card = %s, source_meta = %s, original_key = COALESCE(%s, original_key),
+                       url_normalized = COALESCE(url_normalized, %s), url_hash = COALESCE(url_hash, %s)
+                   WHERE id = %s AND team_id = %s""",
+                (*common, Json(source_meta), original_key, final_norm, url_hash(final_norm) if final_norm else None, item_id, team))
+        else:
+            conn.execute(
+                """UPDATE items SET type = %s, title = %s, author = %s, published_at = %s, source_domain = %s, duration_ms = %s,
+                       thumbnail_key = %s, summary = %s, card = %s,
+                       url_normalized = COALESCE(url_normalized, %s), url_hash = COALESCE(url_hash, %s)
+                   WHERE id = %s AND team_id = %s""",
+                (*common, final_norm, url_hash(final_norm) if final_norm else None, item_id, team))
 
     # 2. Qdrant points: delete this item's old points first, so retries never duplicate.
-    base = {"team_id": team, "item_id": item_id, "item_type": ex.item_type, "saved_by": item["saved_by"],
-            "created_ts": int(item["created_at"].timestamp())}
+    base = {"team_id": team, "item_id": item_id, "item_type": item_type, "saved_by": item["saved_by"],
+            "created_ts": int(item["created_at"].timestamp()), **qdrant_meta(ex, published)}
     for col in (CHUNKS, ITEMS, IMAGES):
         qdrant.delete(col, points_selector=models.FilterSelector(filter=team_filter(team, item_id)), wait=True)
     qdrant.upsert(CHUNKS, wait=True, points=[
         models.PointStruct(id=cid, vector={"text": vec},
-                           payload={**base, "kind": p.kind, "text": (p.heading + "\n" if p.heading else "") + p.content,
-                                    **({"start_ms": p.start_ms} if p.start_ms is not None else {})})
+                           payload={**base, "kind": kinds.get(p.kind, p.kind), "text": (p.heading + "\n" if p.heading else "") + p.content,
+                                    **({"start_ms": p.start_ms} if p.start_ms is not None else {}),
+                                    **({"speaker": p.speaker} if p.speaker else {})})
         for cid, vec, p in zip(chunk_ids, chunk_vecs, parts)
     ])
     if image_ids:
@@ -266,7 +259,8 @@ def store(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedder, it
         ])
     qdrant.upsert(ITEMS, wait=True, points=[models.PointStruct(id=item_id, vector={"text": item_vec}, payload=base)])
 
-    storage.delete([k for k in old_keys if k not in frame_keys])  # files from an earlier run of this item
+    keep = set(frame_keys) | {cover_key, raw_key, original_key}
+    storage.delete([k for k in old_keys if k and k not in keep])  # files from an earlier run of this item
 
     # 3. Ready + event for SSE.
     with conn.transaction():
@@ -278,7 +272,6 @@ def store(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedder, it
         )
         conn.execute("INSERT INTO events (team_id, kind, item_id) VALUES (%s, 'item.updated', %s)", (team, item_id))
     return len(parts)
-
 
 def _date(value: str | None) -> datetime | None:
     try:
@@ -313,7 +306,8 @@ def process_one(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedd
     item_id = str(item["id"])
     ex = None
     try:
-        ex, final_norm = extract_item(item, team_vision(conn, str(item["team_id"])))
+        cfg = pipeline.team_config(conn, str(item["team_id"]))
+        ex, final_norm = extract_item(conn, item, cfg)
         if ex.extraction_status == "failed":
             fail(conn, item, ex.error or "Nothing could be extracted", retry=False)
         else:
@@ -359,6 +353,15 @@ def refresh_maps(conn: psycopg.Connection, qdrant: QdrantClient) -> None:
 
 def run_forever(database_url: str, qdrant: QdrantClient, embedder: Embedder, stop: threading.Event,
                 poll_seconds: float = 2.0) -> None:
+    from hypermind_worker import knowledge, qdrant_setup
+
+    try:
+        created = qdrant_setup.ensure_indexes(qdrant)  # additive, idempotent (V36)
+        if created:
+            log.info("created Qdrant payload indexes: %s", created)
+    except Exception:  # noqa: BLE001 - filters work without indexes, only slower
+        log.warning("could not check Qdrant payload indexes", exc_info=True)
+    last_knowledge = 0.0
     while not stop.is_set():
         try:
             with psycopg.connect(database_url, row_factory=dict_row, autocommit=True) as conn:
@@ -369,6 +372,10 @@ def run_forever(database_url: str, qdrant: QdrantClient, embedder: Embedder, sto
                         if time.time() - last_map_check > 60:
                             last_map_check = time.time()
                             refresh_maps(conn, qdrant)
+                        # Topic pages, recaps, review cards (docs/17), at most every 15 minutes.
+                        if time.time() - last_knowledge > knowledge.CHECK_EVERY_S:
+                            last_knowledge = time.time()
+                            knowledge.run(conn)
                         stop.wait(poll_seconds)
         except psycopg.OperationalError:
             log.exception("database connection lost; reconnecting")

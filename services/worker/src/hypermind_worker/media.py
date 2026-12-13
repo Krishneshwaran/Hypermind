@@ -390,3 +390,81 @@ def _pick_sub_lang(info: dict) -> str | None:
 
 def cleanup(workdir: Path) -> None:
     shutil.rmtree(workdir, ignore_errors=True)
+
+
+@dataclass
+class Download:
+    """One download for the knowledge pipeline (docs/16): raw details, the file, published captions."""
+    info: dict
+    file: Path | None
+    caption_cues: list[Cue]
+    workdir: Path
+    notes: list[str] = field(default_factory=list)
+    has_video: bool = True
+
+
+AUDIO_EXTS = (".mp3", ".m4a", ".wav", ".ogg", ".opus", ".aac", ".flac", ".webm")
+
+
+def download(url: str, item_type: str) -> Download:
+    """Downloads a reel, video or audio link once. Videos use published captions when they exist
+    (doc 16 section 5) but are still downloaded (<= 20 min) for frames and video understanding.
+    The caller deletes ``workdir`` (``cleanup``)."""
+    workdir = Path(tempfile.mkdtemp(prefix="hm-media-"))
+    try:
+        opts = _ydl_opts(workdir)
+        if item_type == "audio":
+            opts["format"] = "bestaudio[ext=m4a]/bestaudio/best"
+        info = _extract(url, {**opts, "skip_download": True, "ignore_no_formats_error": True}, download=False)
+        d = Download(info, None, [], workdir)
+        duration = info.get("duration")
+        if not _has_video(info):
+            d.has_video = False
+            d.notes.append("This post has photos only; saved its caption")
+            return d
+        if item_type == "video":
+            lang = _pick_sub_lang(info)
+            if lang:
+                _extract(url, {**opts, "skip_download": True, "writesubtitles": True, "writeautomaticsub": True,
+                               "subtitleslangs": [lang], "subtitlesformat": "vtt"}, download=True)
+                vtt = next(workdir.glob("*.vtt"), None)
+                if vtt:
+                    d.caption_cues = parse_vtt(vtt.read_text("utf-8", errors="replace"))
+        limit = MAX_REEL_SECONDS if item_type == "reel" else MAX_TRANSCRIBE_SECONDS * (3 if item_type == "audio" else 1)
+        if duration and duration > limit:
+            d.notes.append(f"Longer than {limit // 60} minutes; saved details{' and captions' if d.caption_cues else ''} only")
+            return d
+        _extract(url, opts, download=True)
+        d.file = next((p for p in workdir.iterdir() if p.name.startswith("media.") and p.suffix != ".vtt"), None)
+        if d.file is None:
+            raise MediaError("Media could not be downloaded", retryable=True)
+        return d
+    except Exception:
+        cleanup(workdir)
+        raise
+
+
+def download_cover(cover_url: str | None, workdir: Path) -> Path | None:
+    """The reel's real cover image (yt-dlp `thumbnail`), via the SSRF-checked fetcher."""
+    if not cover_url:
+        return None
+    from hypermind_worker.links import FetchError, fetch
+
+    try:
+        res = fetch(cover_url)
+    except FetchError:
+        return None
+    if not res.content_type.startswith("image/") or len(res.body) < 500:
+        return None
+    from io import BytesIO
+
+    from PIL import Image
+
+    try:
+        img = Image.open(BytesIO(res.body)).convert("RGB")
+    except Exception:  # noqa: BLE001 - unreadable image: no cover
+        return None
+    img.thumbnail((720, 720))
+    p = workdir / "cover.webp"
+    img.save(p, "WEBP", quality=80)
+    return p

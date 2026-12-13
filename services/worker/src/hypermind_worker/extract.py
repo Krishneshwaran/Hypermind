@@ -19,6 +19,7 @@ class Part:
     heading: str | None = None
     start_ms: int | None = None  # transcript and frame timestamps
     end_ms: int | None = None
+    speaker: str | None = None  # timeline segments ("Speaker 1")
 
 
 @dataclass
@@ -33,6 +34,13 @@ class Extracted:
     duration_ms: int | None = None
     frames: list = field(default_factory=list)  # media.Frame, for image vectors
     workdir: object = None  # temp folder of downloaded media; deleted after storing
+    source_meta: dict = field(default_factory=dict)  # items.source_meta (migration 0008)
+    card: dict | None = None  # AI summary card (items.card)
+    summary: str | None = None  # items.summary
+    raw: dict | None = None  # raw transcript / scenes / details, stored as JSON in object storage
+    cover: object = None  # Path of the real cover image, if downloaded
+    keep_file: object = None  # (Path, content_type) of the original to keep in storage
+    original_key: str | None = None  # already in storage (uploads)
 
 
 def _ld_types(html: str) -> set[str]:

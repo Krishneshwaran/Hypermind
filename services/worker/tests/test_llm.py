@@ -7,8 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from hypermind_worker import create_app, jobs, llm
-from hypermind_worker.media import Frame
+from hypermind_worker import create_app, llm
 
 KEY = "test-internal-key"
 ENV = {"OPENAI_API_KEY": "sk-o", "ANTHROPIC_API_KEY": "sk-a", "GEMINI_API_KEY": "g-k", "OLLAMA_URL": "http://ollama:11434/"}
@@ -137,44 +136,3 @@ def test_internal_llm_endpoints(client, monkeypatch):
     res = client.get("/internal/llm/providers/gemini/models", headers=h)
     assert res.status_code == 503 and res.json()["detail"]["code"] == "llm_unavailable"
     assert client.get("/internal/llm/providers/nope/models", headers=h).status_code == 400
-
-
-def frame(tmp_path: Path, ms: int) -> Frame:
-    p = tmp_path / f"f{ms}.jpg"
-    p.write_bytes(b"jpg")
-    return Frame(ms, p, 10, 10)
-
-
-def test_describe_frames_fills_and_stops_on_error(tmp_path, monkeypatch):
-    frames = [frame(tmp_path, 1000), frame(tmp_path, 2000), frame(tmp_path, 3000)]
-    calls = []
-
-    def fake(provider, model, path, caption):
-        calls.append(path.name)
-        if len(calls) == 2:
-            raise llm.LlmError("OpenAI: rate limit or quota reached")
-        return f"desc {path.name}"
-
-    monkeypatch.setattr(llm, "describe_frame", fake)
-    notes: list[str] = []
-    n = jobs.describe_frames(frames, "cap", jobs.VisionSetting("openai", "gpt-x"), notes)
-    assert n == 1 and frames[0].description == "desc f1000.jpg" and frames[1].description is None
-    assert len(calls) == 2 and notes == ["Frame descriptions skipped: OpenAI: rate limit or quota reached"]
-
-
-def test_extract_media_adds_visual_chunks_only_when_enabled(tmp_path, monkeypatch):
-    from hypermind_worker import media
-
-    def fake_fetch(url, item_type):
-        m = media.Media("Video by x", "x", "Caption line", 20.0, None)
-        m.frames = [frame(tmp_path, 1000)]
-        return m, tmp_path
-
-    monkeypatch.setattr(media, "fetch_media", fake_fetch)
-    monkeypatch.setattr(llm, "describe_frame", lambda *a: "A person types code in a dark editor.")
-    off = jobs.extract_media("https://instagram.com/reel/A", "reel")
-    assert not [p for p in off.parts if p.kind == "visual"]
-    on = jobs.extract_media("https://instagram.com/reel/A", "reel", jobs.VisionSetting("gemini", "g"))
-    visual = [p for p in on.parts if p.kind == "visual"]
-    assert visual[0].content.startswith("A person") and visual[0].start_ms == 1000
-    assert on.extraction_status == "full"
