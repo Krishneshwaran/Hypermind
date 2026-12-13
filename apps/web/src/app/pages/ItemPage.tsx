@@ -14,6 +14,7 @@ const KIND_LABEL: Record<string, string> = {
   transcript: 'Transcript',
   caption: 'Caption',
   ocr: 'On-screen text',
+  visual: 'What is shown',
   skill_section: 'Skill section',
 }
 

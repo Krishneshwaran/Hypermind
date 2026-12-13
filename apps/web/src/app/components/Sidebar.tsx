@@ -1,4 +1,4 @@
-import { Brain, ChevronsUpDown, Library, LogOut, Map, PlusCircle, Search, Settings } from 'lucide-react'
+import { Brain, ChevronsUpDown, Library, LogOut, Map, PlusCircle, Search, Settings, Sparkles } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { NavLink } from 'react-router-dom'
 import { cn } from '@/lib/utils'
@@ -10,8 +10,9 @@ const NAV: NavItem[] = [
   { to: '/', label: 'Library', icon: Library },
   { to: '/save', label: 'Save', icon: PlusCircle },
   { to: '/search', label: 'Search', icon: Search },
+  { to: '/ask', label: 'Ask', icon: Sparkles },
   { to: '/map', label: 'Map', icon: Map },
-  { to: '/settings/tokens', label: 'MCP tokens', icon: Settings },
+  { to: '/settings', label: 'Settings', icon: Settings },
 ]
 
 function initials(name: string) {

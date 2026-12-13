@@ -50,6 +50,7 @@ class Frame:
     width: int
     height: int
     ocr_text: str = ""
+    description: str | None = None  # vision-model description, when the team enabled it
 
 
 @dataclass

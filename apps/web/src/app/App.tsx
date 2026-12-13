@@ -7,11 +7,13 @@ import { useMe } from '@/api/hooks'
 import { Button } from '@/components/ui/button'
 import { ErrorNotice } from './components/common'
 import { Shell } from './components/Shell'
+import { AskPage } from './pages/AskPage'
 import { ItemPage } from './pages/ItemPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { MapPage } from './pages/MapPage'
 import { SavePage } from './pages/SavePage'
 import { SearchPage } from './pages/SearchPage'
+import { SettingsPage } from './pages/SettingsPage'
 import { SignInPage } from './pages/SignInPage'
 import { TeamSetupPage } from './pages/TeamSetupPage'
 import { TokensPage } from './pages/TokensPage'
@@ -77,8 +79,11 @@ function Gate() {
         <Route element={<Shell />}>
           <Route index element={<LibraryPage />} />
           <Route path="save" element={<SavePage />} />
-          <Route path="search" element={<SearchPage />} />`n          <Route path="map" element={<MapPage />} />
+          <Route path="search" element={<SearchPage />} />
+          <Route path="ask" element={<AskPage />} />
+          <Route path="map" element={<MapPage />} />
           <Route path="items/:id" element={<ItemPage />} />
+          <Route path="settings" element={<SettingsPage />} />
           <Route path="settings/tokens" element={<TokensPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>

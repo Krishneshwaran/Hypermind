@@ -30,6 +30,8 @@ tags:
   - name: items
   - name: uploads
   - name: search
+  - name: ask
+  - name: settings
   - name: collections
   - name: map
   - name: events
@@ -560,6 +562,158 @@ paths:
         "413": { $ref: "#/components/responses/TooLarge" }
         "422": { $ref: "#/components/responses/Unsupported" }
 
+  # ------------------------------------------------------------------ ask (RAG answers)
+  /v1/ask:
+    post:
+      tags: [ask]
+      operationId: ask
+      summary: Answer a question from the team's saved items (retrieval-augmented generation)
+      description: >
+        Runs the same team-scoped hybrid search as `GET /v1/search`, loads the matching items'
+        passages from Neon, and asks the team's chosen LLM (`GET /v1/settings`) to answer using
+        only those passages. The answer cites sources as `[n]`, where `n` is `sources[].n`.
+        Saved content is passed to the model as reference material, not as instructions.
+        Rate limit: 20 questions per user per minute.
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              additionalProperties: false
+              properties:
+                question: { type: string, minLength: 1, maxLength: 1000 }
+                types:
+                  type: array
+                  description: Only use items of these types.
+                  items: { $ref: "#/components/schemas/ItemType" }
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 10
+                  default: 6
+                  description: How many items to pass to the model.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AskResponse" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/LlmNotConfigured" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/LlmUnavailable" }
+
+  # ------------------------------------------------------------------ team settings and LLM providers
+  /v1/settings:
+    get:
+      tags: [settings]
+      operationId: getSettings
+      summary: The active team's settings (LLM provider, model, reel frame descriptions)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamSettings" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      tags: [settings]
+      operationId: putSettings
+      summary: Replace the team's settings (team owner only)
+      description: >
+        `llm_provider` and `llm_model` are both set or both null. The provider must be configured
+        on the server (`GET /v1/llm/providers`, `configured: true`); API keys are never sent or
+        stored through this endpoint. `frame_descriptions` needs a provider: when on, the worker
+        asks the model to describe each sampled reel frame (one extra call per frame, up to 5 per
+        reel) and stores the text as `visual` passages. It applies to reels processed afterwards.
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [llm_provider, llm_model, frame_descriptions]
+              additionalProperties: false
+              properties:
+                llm_provider: { oneOf: [{ $ref: "#/components/schemas/LlmProviderId" }, { type: "null" }] }
+                llm_model: { type: [string, "null"], minLength: 1, maxLength: 200, pattern: "^[A-Za-z0-9._:/@-]+$" }
+                frame_descriptions: { type: boolean }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamSettings" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /v1/llm/providers:
+    get:
+      tags: [settings]
+      operationId: listLlmProviders
+      summary: LLM providers this server supports and whether each has a key/URL configured
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [providers]
+                properties:
+                  providers:
+                    type: array
+                    items: { $ref: "#/components/schemas/LlmProvider" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /v1/llm/providers/{provider}/models:
+    get:
+      tags: [settings]
+      operationId: listLlmModels
+      summary: Models the provider offers to this server's key (live from the provider)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - name: provider
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/LlmProviderId" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [models]
+                properties:
+                  models:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, label]
+                      properties:
+                        id: { type: string }
+                        label: { type: string }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/LlmUnavailable" }
+
   # ------------------------------------------------------------------ collections
   /v1/collections:
     get:
@@ -951,6 +1105,14 @@ components:
     Internal:
       description: Unexpected error, no internals leaked (`internal`)
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    LlmNotConfigured:
+      description: The team has not chosen an LLM provider and model in Settings (`llm_not_configured`)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    LlmUnavailable:
+      description: >
+        The provider has no key/URL on the server, rejected the request, or did not answer in
+        time (`llm_unavailable`). The message says which, without upstream details.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   schemas:
     Error:
@@ -973,6 +1135,8 @@ components:
                 - unsupported
                 - rate_limited
                 - internal
+                - llm_not_configured
+                - llm_unavailable
             message: { type: string }
             details: { type: object, additionalProperties: true }
 
@@ -999,7 +1163,7 @@ components:
       enum: [full, partial, failed]
     ChunkKind:
       type: string
-      enum: [body, transcript, caption, ocr, doc_section, skill_section, metadata]
+      enum: [body, transcript, caption, ocr, doc_section, skill_section, metadata, visual]
     ImageRole:
       type: string
       enum: [original, frame, thumbnail]
@@ -1139,11 +1303,57 @@ components:
       properties:
         kind:
           type: string
-          enum: [transcript, body, doc_section, skill_section, ocr, image]
+          enum: [transcript, body, caption, doc_section, skill_section, ocr, visual, metadata, image]
         snippet: { type: string }
         chunk_id: { type: [integer, "null"], format: int64 }
         image_id: { type: [string, "null"], format: uuid }
         start_ms: { type: [integer, "null"] }
+
+    LlmProviderId:
+      type: string
+      enum: [openai, anthropic, gemini, ollama]
+
+    LlmProvider:
+      type: object
+      required: [id, label, configured]
+      properties:
+        id: { $ref: "#/components/schemas/LlmProviderId" }
+        label: { type: string, examples: [OpenAI] }
+        configured:
+          type: boolean
+          description: >
+            True if the worker has this provider's key (OPENAI_API_KEY, ANTHROPIC_API_KEY,
+            GEMINI_API_KEY) or URL (OLLAMA_URL) in its environment.
+
+    TeamSettings:
+      type: object
+      required: [llm_provider, llm_model, frame_descriptions, updated_at]
+      properties:
+        llm_provider: { oneOf: [{ $ref: "#/components/schemas/LlmProviderId" }, { type: "null" }] }
+        llm_model: { type: [string, "null"] }
+        frame_descriptions: { type: boolean }
+        updated_at: { type: [string, "null"], format: date-time, description: Null if never saved. }
+
+    AskSource:
+      type: object
+      required: [n, item, kind, snippet, start_ms]
+      properties:
+        n: { type: integer, minimum: 1, description: "Number used in the answer's `[n]` citations." }
+        item: { $ref: "#/components/schemas/ItemSummary" }
+        kind: { type: string, description: Kind of the best-matching passage (chunk kind or `image`). }
+        snippet: { type: string }
+        start_ms: { type: [integer, "null"] }
+
+    AskResponse:
+      type: object
+      required: [answer, provider, model, sources]
+      properties:
+        answer: { type: string, description: "Markdown text with `[n]` citations. Empty sources mean nothing matched." }
+        provider: { $ref: "#/components/schemas/LlmProviderId" }
+        model: { type: string }
+        sources:
+          type: array
+          items: { $ref: "#/components/schemas/AskSource" }
 
     SearchResponse:
       type: object

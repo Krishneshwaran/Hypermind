@@ -2,17 +2,18 @@ import { Maximize2, Minus, Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
+import { cn } from '@/lib/utils'
 
 export type ScenePoint = { id: string; x: number; y: number; z: number | null; cluster_id: string | null; title: string | null }
-export type SceneCluster = { id: string; label: string; center: [number, number]; center_z: number | null }
+export type SceneCluster = { id: string; label: string; center: [number, number]; center_z: number | null; color: string; size: number }
 
 const BG = '#ffffff'
-// Darker versions of the map palette (MapPage PALETTE) so group names stay readable on white.
-const PALETTE_TEXT = ['#2f4a66', '#a35c12', '#356130', '#9c2f31', '#6e4664', '#3f6e6a', '#806a10', '#a8475a', '#5c4434', '#6b6560',
-  '#2c5d5a', '#6e5c1b', '#86405c', '#4a4442', '#4d7470', '#8a7422', '#4c7a44', '#a14f4c', '#7a5670', '#4f6f8a']
-const RADIUS = 0.028
-const NEIGHBOUR_LINKS = 2
+const RADIUS = 0.034
+type Edge = { i: number; j: number; bridge: boolean }
 const HOME = new THREE.Vector3(0, 0.35, 3.1)
 
 type Props<P extends ScenePoint> = {
@@ -20,6 +21,10 @@ type Props<P extends ScenePoint> = {
   clusters: SceneCluster[]
   active: Set<string>
   filtered: boolean
+  /** Group hovered in the side panel: its items stay bright, the rest fade. */
+  emphasis?: string | null
+  showGroupLabels?: boolean
+  className?: string
   selected: string | null
   colorOf: (p: P) => string
   onHover: (h: { p: P; x: number; y: number } | null) => void
@@ -35,7 +40,10 @@ type Scene = {
   scene: THREE.Scene
   dots: THREE.InstancedMesh | null
   halos: THREE.Points | null
-  links: THREE.LineSegments | null
+  links: LineSegments2 | null // inside groups, group colour
+  bridges: LineSegments2 | null // nearest link between two groups, dashed grey
+  focus: LineSegments2 | null // the selected item's connections, dark
+  edges: Edge[]
   groupLabels: CSS2DObject[]
   titleLabels: CSS2DObject[]
   itemLabel: CSS2DObject
@@ -51,7 +59,7 @@ const pos = (p: { x: number; y: number; z: number | null }) => new THREE.Vector3
 function fitDistance(camera: THREE.PerspectiveCamera, radius: number) {
   const v = THREE.MathUtils.degToRad(camera.fov) / 2
   const h = Math.atan(Math.tan(v) * camera.aspect)
-  return (radius * 1.4) / Math.sin(Math.min(v, h)) // 1.4: room for group names on the dots at the edge
+  return (radius * 1.1) / Math.sin(Math.min(v, h)) // a little room for group names at the edge
 }
 
 /** Soft round sprite for the glow around each item. */
@@ -70,7 +78,9 @@ function haloTexture() {
 
 /** 3D team map (three.js): items as lit spheres with a glow, faint lines to each item's nearest
  * neighbours in the layout, group names floating at the group centres. */
-export function MapScene<P extends ScenePoint>({ points, clusters, active, filtered, selected, colorOf, onHover, onSelect, onOpen }: Props<P>) {
+export function MapScene<P extends ScenePoint>({
+  points, clusters, active, filtered, emphasis = null, showGroupLabels = true, className, selected, colorOf, onHover, onSelect, onOpen,
+}: Props<P>) {
   const host = useRef<HTMLDivElement>(null)
   const s = useRef<Scene | null>(null)
   const [failed, setFailed] = useState(false)
@@ -111,8 +121,8 @@ export function MapScene<P extends ScenePoint>({ points, clusters, active, filte
     controls.dampingFactor = 0.08
     controls.minDistance = 0.3
     controls.maxDistance = 8
-    controls.autoRotate = true
-    controls.autoRotateSpeed = 0.5
+    controls.autoRotate = false // moving labels are hard to read; the user rotates when they want depth
+    controls.autoRotateSpeed = 0.4
     controls.addEventListener('start', () => {
       controls.autoRotate = false // the user takes over
       if (s.current) s.current.moved = true
@@ -129,12 +139,13 @@ export function MapScene<P extends ScenePoint>({ points, clusters, active, filte
       const dir = camera.position.clone().sub(controls.target).normalize()
       flight = { from: camera.position.clone(), to: target.clone().add(dir.multiplyScalar(distance)), fromT: controls.target.clone(), toT: target.clone(), t0: performance.now() }
     }
-    s.current = { renderer, labels, camera, controls, scene, dots: null, halos: null, links: null, groupLabels: [], titleLabels: [], itemLabel, glide, radius: 1.3, center: new THREE.Vector3(), moved: false }
+    s.current = { renderer, labels, camera, controls, scene, dots: null, halos: null, links: null, bridges: null, focus: null, edges: [], groupLabels: [], titleLabels: [], itemLabel, glide, radius: 1.3, center: new THREE.Vector3(), moved: false }
 
     const resize = () => {
       const w = el.clientWidth, h = el.clientHeight
       renderer.setSize(w, h)
       labels.setSize(w, h)
+      for (const l of [s.current?.links, s.current?.bridges, s.current?.focus]) l?.material.resolution.set(w, h) // fat lines need the canvas size
       if (!w || !h) return // not laid out yet; the observer calls again
       camera.aspect = w / h
       camera.updateProjectionMatrix()
@@ -240,7 +251,7 @@ export function MapScene<P extends ScenePoint>({ points, clusters, active, filte
   useEffect(() => {
     const sc = s.current
     if (!sc) return
-    for (const o of [sc.dots, sc.halos, sc.links]) {
+    for (const o of [sc.dots, sc.halos, sc.links, sc.bridges, sc.focus]) {
       if (!o) continue
       sc.scene.remove(o)
       o.geometry.dispose()
@@ -258,39 +269,90 @@ export function MapScene<P extends ScenePoint>({ points, clusters, active, filte
     hg.setAttribute('position', new THREE.Float32BufferAttribute(vs.flatMap(v => [v.x, v.y, v.z]), 3))
     hg.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(points.length * 3), 3))
     const halos = new THREE.Points(hg, new THREE.PointsMaterial({
-      size: 0.42, map: haloTexture(), vertexColors: true, transparent: true, opacity: 0.32,
+      size: 0.3, map: haloTexture(), vertexColors: true, transparent: true, opacity: 0.28,
       depthWrite: false, blending: THREE.NormalBlending, sizeAttenuation: true,
     }))
 
-    // Lines to each item's nearest neighbours in the 3D layout (UMAP keeps local neighbourhoods).
-    const seg: number[] = []
-    const seen = new Set<string>()
-    vs.forEach((v, i) => {
-      vs.map((w, j) => [j, v.distanceToSquared(w)] as const).filter(([j]) => j !== i).sort((a, b) => a[1] - b[1]).slice(0, NEIGHBOUR_LINKS)
-        .forEach(([j]) => {
-          const key = i < j ? `${i}-${j}` : `${j}-${i}`
-          if (seen.has(key)) return
-          seen.add(key)
-          seg.push(v.x, v.y, v.z, vs[j].x, vs[j].y, vs[j].z)
+    // Connections. Inside a group: its minimum spanning tree (every item joined to its closest
+    // group-mate, no loops), drawn in the group colour. Between groups: one dashed grey bridge from
+    // each group to its nearest other group. Fat lines (LineSegments2): WebGL's own lines are 1 px.
+    const edges: Edge[] = []
+    const byGroup = new Map<string, number[]>()
+    points.forEach((p, i) => { if (p.cluster_id) byGroup.set(p.cluster_id, [...(byGroup.get(p.cluster_id) ?? []), i]) })
+    for (const idx of byGroup.values()) {
+      const inTree = new Set([idx[0]])
+      const best = new Map(idx.slice(1).map(i => [i, { d: vs[i].distanceToSquared(vs[idx[0]]), from: idx[0] }]))
+      while (best.size) {
+        let next = -1, nd = Infinity
+        for (const [i, b] of best) if (b.d < nd) { nd = b.d; next = i }
+        edges.push({ i: best.get(next)!.from, j: next, bridge: false })
+        best.delete(next)
+        inTree.add(next)
+        for (const [i, b] of best) {
+          const d = vs[i].distanceToSquared(vs[next])
+          if (d < b.d) best.set(i, { d, from: next })
+        }
+      }
+    }
+    const bridgeSeen = new Set<string>()
+    const groupOf = (i: number) => points[i].cluster_id ?? `solo:${i}`
+    const groups = [...byGroup.keys(), ...points.flatMap((p, i) => (p.cluster_id ? [] : [`solo:${i}`]))]
+    for (const g of groups) {
+      let bi = -1, bj = -1, bd = Infinity
+      vs.forEach((a, i) => {
+        if (groupOf(i) !== g) return
+        vs.forEach((b, j) => {
+          if (groupOf(j) === g) return
+          const d = a.distanceToSquared(b)
+          if (d < bd) { bd = d; bi = i; bj = j }
         })
-    })
-    const lg = new THREE.BufferGeometry()
-    lg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3))
-    const links = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: '#94a3b8', transparent: true, opacity: 0.35, depthWrite: false }))
+      })
+      if (bi < 0) continue
+      const key = [groupOf(bi), groupOf(bj)].sort().join('|')
+      if (bridgeSeen.has(key)) continue
+      bridgeSeen.add(key)
+      edges.push({ i: bi, j: bj, bridge: true })
+    }
+    const makeLines = (list: Edge[], mat: LineMaterial) => {
+      const g = new LineSegmentsGeometry()
+      g.setPositions(list.flatMap(e => [vs[e.i].x, vs[e.i].y, vs[e.i].z, vs[e.j].x, vs[e.j].y, vs[e.j].z]))
+      g.setColors(new Array(list.length * 6).fill(0.6))
+      const l = new LineSegments2(g, mat)
+      l.computeLineDistances()
+      return l
+    }
+    const res = new THREE.Vector2()
+    sc.renderer.getSize(res)
+    const links = makeLines(edges.filter(e => !e.bridge), new LineMaterial({ vertexColors: true, linewidth: 2.2, transparent: true, opacity: 0.85, depthWrite: false, resolution: res }))
+    const bridges = makeLines(edges.filter(e => e.bridge), new LineMaterial({
+      color: '#94a3b8', linewidth: 1.4, transparent: true, opacity: 0.9, dashed: true, dashSize: 0.035, gapSize: 0.025, depthWrite: false, resolution: res,
+    }))
 
-    const groupLabels = clusters.map((c, i) => {
+    // Group names as pills (Nomic / Embedding Atlas style): coloured dot, name, count. Bigger groups
+    // get bolder text, and declutter keeps the bigger group's name when two collide.
+    const maxSize = Math.max(1, ...clusters.map(c => c.size))
+    const groupLabels = [...clusters].sort((a, b) => b.size - a.size).map(c => {
       const div = document.createElement('div')
-      div.style.color = PALETTE_TEXT[i % PALETTE_TEXT.length] // name in its group's colour, darkened for contrast
-      div.className = 'hm-map-label pointer-events-none whitespace-nowrap text-[11px] font-medium tracking-tight text-stone-600'
-      div.textContent = c.label
+      div.className = 'pointer-events-none flex items-center gap-1.5 whitespace-nowrap rounded-full border border-black/5 bg-white/90 px-2 py-0.5 font-semibold tracking-tight text-stone-800 shadow-sm backdrop-blur-sm transition-opacity duration-200'
+      div.style.fontSize = `${11 + Math.round((c.size / maxSize) * 2)}px`
+      const dot = document.createElement('span')
+      dot.style.cssText = `width:7px;height:7px;border-radius:9999px;background:${c.color};flex-shrink:0`
+      const name = document.createElement('span')
+      name.textContent = c.label
+      const count = document.createElement('span')
+      count.className = 'font-normal text-stone-400 tabular-nums'
+      count.textContent = String(c.size)
+      div.append(dot, name, count)
+      div.dataset.cluster = c.id
       const l = new CSS2DObject(div)
-      l.position.copy(pos({ x: c.center[0], y: c.center[1], z: c.center_z })).add(new THREE.Vector3(0, 0.09, 0))
+      l.position.copy(pos({ x: c.center[0], y: c.center[1], z: c.center_z })).add(new THREE.Vector3(0, 0.07, 0))
       sc.scene.add(l)
       return l
     })
-    sc.scene.add(links, halos, dots)
+    sc.scene.add(bridges, links, halos, dots)
+    // Fit every item (bounding sphere), with a small margin for the group names.
     const sphere = new THREE.Sphere().setFromPoints(vs.length ? vs : [new THREE.Vector3()])
-    Object.assign(sc, { dots, halos, links, groupLabels, radius: Math.max(0.3, sphere.radius), center: sphere.center.clone() })
+    Object.assign(sc, { dots, halos, links, bridges, focus: null, edges, groupLabels, radius: Math.max(0.25, sphere.radius), center: sphere.center.clone() })
     if (!sc.moved) {
       sc.controls.target.copy(sc.center)
       sc.camera.position.copy(sc.center).add(HOME.clone().setLength(fitDistance(sc.camera, sc.radius)))
@@ -304,9 +366,9 @@ export function MapScene<P extends ScenePoint>({ points, clusters, active, filte
     const bg = new THREE.Color(BG), c = new THREE.Color(), m = new THREE.Matrix4()
     const hc = sc.halos.geometry.getAttribute('color') as THREE.BufferAttribute
     points.forEach((p, i) => {
-      const on = !filtered || active.has(p.id)
+      const on = (!filtered || active.has(p.id)) && (!emphasis || p.cluster_id === emphasis)
       c.set(colorOf(p))
-      if (!on) c.lerp(bg, 0.8)
+      if (!on) c.lerp(bg, 0.82)
       sc.dots!.setColorAt(i, c)
       hc.setXYZ(i, on ? c.r : bg.r, on ? c.g : bg.g, on ? c.b : bg.b) // background colour = no visible glow
       const v = pos(p), k = p.id === selected ? 1.9 : on ? 1 : 0.7
@@ -315,7 +377,37 @@ export function MapScene<P extends ScenePoint>({ points, clusters, active, filte
     sc.dots.instanceColor!.needsUpdate = true
     sc.dots.instanceMatrix.needsUpdate = true
     hc.needsUpdate = true
-    sc.groupLabels.forEach(l => (l.element.style.opacity = filtered ? '0.35' : '1'))
+    // Lines: group colour inside a group, faded when either end is filtered out.
+    if (sc.links && sc.bridges) {
+      const inner = sc.edges.filter(e => !e.bridge)
+      const col: number[] = []
+      const lc = new THREE.Color()
+      for (const e of inner) {
+        const a = points[e.i], b = points[e.j]
+        const on = (!filtered || (active.has(a.id) && active.has(b.id))) && (!emphasis || a.cluster_id === emphasis)
+        lc.set(colorOf(a)).lerp(bg, on ? 0.15 : 0.88)
+        col.push(lc.r, lc.g, lc.b, lc.r, lc.g, lc.b)
+      }
+      if (col.length) sc.links.geometry.setColors(col)
+      sc.bridges.material.opacity = filtered || emphasis ? 0.25 : 0.9
+    }
+    // The selected item's own connections, drawn dark and thick on top.
+    if (sc.focus) { sc.scene.remove(sc.focus); sc.focus.geometry.dispose(); sc.focus.material.dispose(); sc.focus = null }
+    const si = points.findIndex(p => p.id === selected)
+    const mine = si < 0 ? [] : sc.edges.filter(e => e.i === si || e.j === si)
+    if (mine.length) {
+      const g = new LineSegmentsGeometry()
+      g.setPositions(mine.flatMap(e => { const a = pos(points[e.i]), b = pos(points[e.j]); return [a.x, a.y, a.z, b.x, b.y, b.z] }))
+      const res = new THREE.Vector2()
+      sc.renderer.getSize(res)
+      sc.focus = new LineSegments2(g, new LineMaterial({ color: '#1c1c1c', linewidth: 3.2, transparent: true, opacity: 0.9, depthWrite: false, resolution: res }))
+      sc.scene.add(sc.focus)
+    }
+    sc.groupLabels.forEach(l => {
+      const mine = l.element.dataset.cluster
+      l.element.style.display = showGroupLabels ? '' : 'none'
+      l.element.style.opacity = emphasis ? (mine === emphasis ? '1' : '0.25') : filtered ? '0.4' : '1'
+    })
     // Name the matches when a search or filter leaves only a few.
     sc.titleLabels.forEach(l => { sc.scene.remove(l); l.element.remove() })
     const matches = filtered ? points.filter(p => active.has(p.id) && p.id !== selected) : []
@@ -334,7 +426,7 @@ export function MapScene<P extends ScenePoint>({ points, clusters, active, filte
       sc.itemLabel.element.textContent = sel.title ?? '(untitled)'
       sc.itemLabel.position.copy(pos(sel)).add(new THREE.Vector3(0, 0.08, 0))
     }
-  }, [points, active, filtered, selected, colorOf])
+  }, [points, clusters, active, filtered, emphasis, showGroupLabels, selected, colorOf]) // clusters: recolour after a geometry rebuild
 
   // 4. Frame the matching items when a search or filter narrows the map; show all when cleared.
   const activeKey = filtered ? [...active].sort().join(',') : ''
@@ -356,20 +448,19 @@ export function MapScene<P extends ScenePoint>({ points, clusters, active, filte
   const reset = () => {
     const sc = s.current
     if (!sc?.glide) return
-    sc.controls.autoRotate = true
     sc.moved = false
     sc.glide(sc.center, fitDistance(sc.camera, sc.radius))
   }
 
   if (failed) {
-    return <div className="grid h-[62vh] min-h-[420px] place-items-center bg-card text-sm text-muted-foreground">This browser cannot show 3D (WebGL is off). The list below has every item.</div>
+    return <div className={cn('grid place-items-center bg-card text-sm text-muted-foreground', className)}>This browser cannot show 3D (WebGL is off). The panel lists every item.</div>
   }
   return (
     <div
-      className="relative h-[62vh] min-h-[420px] w-full outline-none"
+      className={cn('outline-none', className)}
       tabIndex={0}
       role="img"
-      aria-label={`3D map of ${points.length} saved items in ${clusters.length} groups. The list below the map shows the same items.`}
+      aria-label={`3D map of ${points.length} saved items in ${clusters.length} groups. The side panel lists the same items.`}
       onKeyDown={e => {
         if (e.key === 'r' || e.key === 'R') reset()
         if (e.key === 'Escape') onSelect(null)

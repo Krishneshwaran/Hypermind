@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -23,7 +24,7 @@ from hypermind_worker.extract import (
     split_paragraphs,
     split_sections,
 )
-from hypermind_worker import github, media, social, storage
+from hypermind_worker import github, llm, media, social, storage
 from hypermind_worker.links import FetchError, classify_url, fetch, normalize_url, url_hash
 
 log = logging.getLogger("hypermind.jobs")
@@ -52,6 +53,44 @@ class UnsupportedType(Exception):
     pass
 
 
+@dataclass
+class VisionSetting:
+    """The team's choice in Settings: describe reel frames with this provider and model."""
+    provider: str
+    model: str
+
+
+def team_vision(conn: psycopg.Connection, team_id: str) -> VisionSetting | None:
+    """Frame descriptions are on only if the team enabled them and picked a provider and model."""
+    try:
+        row = conn.execute(
+            "SELECT llm_provider, llm_model FROM team_settings "
+            "WHERE team_id = %s AND frame_descriptions AND llm_provider IS NOT NULL AND llm_model IS NOT NULL",
+            (team_id,),
+        ).fetchone()
+    except psycopg.errors.UndefinedTable:  # migration 0007 not applied yet
+        return None
+    return VisionSetting(row["llm_provider"], row["llm_model"]) if row else None
+
+
+def describe_frames(frames: list, caption: str | None, vision: VisionSetting, notes: list[str]) -> int:
+    """Fills `frame.description` for each frame. A failing provider never fails the item: the
+    first error stops further calls and is noted on the item. Returns how many were described."""
+    done = 0
+    for f in frames:
+        try:
+            f.description = llm.describe_frame(vision.provider, vision.model, f.path, caption)
+            done += 1
+        except llm.LlmError as e:
+            notes.append(f"Frame descriptions skipped: {e}")
+            break
+        except Exception:
+            log.exception("describing frame %s failed", f.path.name)
+            notes.append("Frame descriptions skipped after an error")
+            break
+    return done
+
+
 def team_filter(team_id: str, item_id: str | None = None) -> models.Filter:
     must = [models.FieldCondition(key="team_id", match=models.MatchValue(value=team_id))]
     if item_id:
@@ -64,7 +103,7 @@ def claim(conn: psycopg.Connection) -> dict | None:
         return conn.execute(CLAIM_SQL).fetchone()
 
 
-def extract_item(item: dict) -> tuple[Extracted, str | None]:
+def extract_item(item: dict, vision: VisionSetting | None = None) -> tuple[Extracted, str | None]:
     """Returns the extraction and the normalised final URL (None for text-only items)."""
     if item["source_kind"] == "text":
         text = item["shared_text"] or ""
@@ -78,7 +117,7 @@ def extract_item(item: dict) -> tuple[Extracted, str | None]:
     host = urlsplit(norm).hostname or ""
     if item_type in MEDIA_TYPES or (item_type == "social_post" and host == "instagram.com"):
         # Instagram /p/ posts become reels when the post is a video (05 section 3, stage 1).
-        return extract_media(norm, "reel" if item_type == "social_post" else item_type), norm
+        return extract_media(norm, "reel" if item_type == "social_post" else item_type, vision), norm
     if item_type == "repo":
         return github.extract_repo(norm), norm
     if item_type == "social_post" and social.is_social(norm):
@@ -93,8 +132,9 @@ def extract_item(item: dict) -> tuple[Extracted, str | None]:
     return extract_web(html, final_norm, item_type), final_norm
 
 
-def extract_media(url: str, item_type: str) -> Extracted:
-    """Reel or video: caption, transcript windows with timestamps, OCR of frames (05 sections 4.4-4.5)."""
+def extract_media(url: str, item_type: str, vision: VisionSetting | None = None) -> Extracted:
+    """Reel or video: caption, transcript windows with timestamps, OCR of frames (05 sections 4.4-4.5),
+    and, when the team turned it on in Settings, a vision-model description of each frame."""
     try:
         m, workdir = media.fetch_media(url, item_type)
     except media.MediaError as e:
@@ -115,9 +155,11 @@ def extract_media(url: str, item_type: str) -> Extracted:
         if sum(ch.isalpha() for ch in text) >= 3 and text not in seen:  # skip noise like "000000"
             seen.add(text)
             parts.append(Part("ocr", text, None, f.frame_ms, f.frame_ms))
-    spoken_or_shown = bool(m.cues) or bool(seen)
-    status = "full" if spoken_or_shown and m.description else ("partial" if parts or m.title else "failed")
     notes = list(m.notes)
+    described = describe_frames(m.frames, m.description, vision, notes) if vision else 0
+    parts += [Part("visual", f.description, None, f.frame_ms, f.frame_ms) for f in m.frames if f.description]
+    spoken_or_shown = bool(m.cues) or bool(seen) or described > 0
+    status = "full" if spoken_or_shown and m.description else ("partial" if parts or m.title else "failed")
     if not m.cues and item_type == "reel":
         notes.append("No speech found in this reel; using caption and on-screen text")
     date = f"{m.upload_date[:4]}-{m.upload_date[4:6]}-{m.upload_date[6:]}" if m.upload_date and len(m.upload_date) == 8 else None
@@ -191,9 +233,9 @@ def store(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedder, it
         conn.execute("DELETE FROM images WHERE item_id = %s AND team_id = %s", (item_id, team))
         image_ids = [
             str(conn.execute(
-                "INSERT INTO images (item_id, team_id, role, storage_key, frame_ms, width, height, ocr_text) "
-                "VALUES (%s, %s, 'frame', %s, %s, %s, %s, %s) RETURNING id",
-                (item_id, team, key, f.frame_ms, f.width, f.height, f.ocr_text or None),
+                "INSERT INTO images (item_id, team_id, role, storage_key, frame_ms, width, height, ocr_text, description) "
+                "VALUES (%s, %s, 'frame', %s, %s, %s, %s, %s, %s) RETURNING id",
+                (item_id, team, key, f.frame_ms, f.width, f.height, f.ocr_text or None, f.description),
             ).fetchone()["id"])
             for f, key in zip(ex.frames, frame_keys)
         ]
@@ -271,7 +313,7 @@ def process_one(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedd
     item_id = str(item["id"])
     ex = None
     try:
-        ex, final_norm = extract_item(item)
+        ex, final_norm = extract_item(item, team_vision(conn, str(item["team_id"])))
         if ex.extraction_status == "failed":
             fail(conn, item, ex.error or "Nothing could be extracted", retry=False)
         else:

@@ -57,3 +57,17 @@ export type SearchResult = {
 }
 
 export type ApiErrorBody = { error: { code: string; message: string; details: Record<string, unknown> } }
+
+export type LlmProviderId = 'openai' | 'anthropic' | 'gemini' | 'ollama'
+export type LlmProvider = { id: LlmProviderId; label: string; configured: boolean }
+export type LlmModel = { id: string; label: string }
+
+export type TeamSettings = {
+  llm_provider: LlmProviderId | null
+  llm_model: string | null
+  frame_descriptions: boolean
+  updated_at: string | null
+}
+
+export type AskSource = { n: number; item: ItemSummary; kind: string; snippet: string; start_ms: number | null }
+export type AskResponse = { answer: string; provider: LlmProviderId; model: string; sources: AskSource[] }

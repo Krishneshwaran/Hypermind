@@ -1,6 +1,7 @@
 //! HyperMind Rust API (docs/architecture/04-api-spec.md, api/openapi.yaml).
 
 mod account;
+mod ask;
 mod auth;
 mod error;
 mod events;
@@ -9,6 +10,7 @@ mod map;
 mod mcp;
 mod search;
 mod sessions;
+mod settings;
 mod storage;
 mod tokens;
 mod urls;
@@ -40,6 +42,7 @@ pub struct AppState {
     pub members: Arc<auth::MemberCache>,
     pub mcp_limits: Arc<mcp::RateLimiter>,
     pub login_limits: Arc<sessions::LoginLimiter>,
+    pub ask_limits: Arc<ask::AskLimiter>,
     pub storage: Option<storage::Storage>,
 }
 
@@ -79,6 +82,16 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/items/{id}", get(items::get_item))
         .route("/v1/items/{id}/retry", post(items::retry_item))
         .route("/v1/search", get(search::search))
+        .route("/v1/ask", post(ask::ask))
+        .route(
+            "/v1/settings",
+            get(settings::get_settings).put(settings::put_settings),
+        )
+        .route("/v1/llm/providers", get(settings::list_providers))
+        .route(
+            "/v1/llm/providers/{provider}/models",
+            get(settings::list_models),
+        )
         .route("/v1/map", get(map::get_map))
         .route("/v1/tokens", get(tokens::list).post(tokens::create))
         .route("/v1/tokens/{id}", axum::routing::delete(tokens::revoke))
@@ -213,6 +226,7 @@ async fn main() {
         members: Arc::default(),
         mcp_limits: Arc::default(),
         login_limits: Arc::default(),
+        ask_limits: Arc::default(),
         storage: storage::Storage::from_env(),
     };
     let listener = tokio::net::TcpListener::bind(addr)
@@ -268,6 +282,7 @@ mod tests {
             members: Arc::default(),
             mcp_limits: Arc::default(),
             login_limits: Arc::default(),
+            ask_limits: Arc::default(),
             storage: None,
         }
     }
@@ -314,6 +329,29 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(call(req).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn ask_and_settings_require_auth() {
+        for (method, path) in [
+            ("POST", "/v1/ask"),
+            ("GET", "/v1/settings"),
+            ("PUT", "/v1/settings"),
+            ("GET", "/v1/llm/providers"),
+            ("GET", "/v1/llm/providers/openai/models"),
+        ] {
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap();
+            assert_eq!(
+                call(req).await.0,
+                StatusCode::UNAUTHORIZED,
+                "{method} {path}"
+            );
+        }
     }
 
     #[tokio::test]

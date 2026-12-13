@@ -14,6 +14,7 @@ Teams lose useful knowledge in chats and bookmarks: a reel that explains a patte
   - reels and videos with yt-dlp, faster-whisper transcription (or ElevenLabs Scribe) and frame capture;
   - Instagram posts, GitHub repositories and OCR on images.
 - **Hybrid search.** Dense vectors plus BM25 in Qdrant, merged with reciprocal-rank fusion, with image search over SigLIP 2 embeddings. Every query is scoped to the caller's team.
+- **Ask (RAG answers).** Ask a question in the web app; HyperMind searches the team's items and the chosen model answers from them with numbered sources. OpenAI, Anthropic, Google Gemini and Ollama are supported; the team owner picks the provider and model in Settings, and can turn on AI descriptions of reel frames.
 - **MCP server for AI agents.** Seven tools: `ground`, `find_skill`, `find_docs`, `find_references`, `search`, `get_item` and `save`, served over Streamable HTTP with per-developer tokens.
 - **Live updates.** Server-sent events tell the apps when an item becomes ready.
 - **Knowledge map.** Saved items are laid out as a map of related topics.

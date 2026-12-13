@@ -1,6 +1,9 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './client'
-import type { ItemDetail, ItemList, ItemSummary, ItemType, Me, SearchResult, TeamWithRole } from './types'
+import type {
+  AskResponse, ItemDetail, ItemList, ItemSummary, ItemType, LlmModel, LlmProvider, LlmProviderId, Me, SearchResult,
+  TeamSettings, TeamWithRole,
+} from './types'
 
 export const useMe = (enabled = true) =>
   useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/v1/me', { team: false }), enabled, retry: false })
@@ -85,3 +88,41 @@ export function useRevokeToken() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['tokens'] }),
   })
 }
+
+
+// ------------------------------------------------------------------ AI answers and settings (D1)
+
+export const useSettings = (team: string) =>
+  useQuery({ queryKey: ['settings', team], queryFn: () => api<TeamSettings>('/v1/settings') })
+
+export function useSaveSettings(team: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: Omit<TeamSettings, 'updated_at'>) =>
+      api<TeamSettings>('/v1/settings', { method: 'PUT', body: JSON.stringify(body) }),
+    onSuccess: s => qc.setQueryData(['settings', team], s),
+  })
+}
+
+export const useLlmProviders = (team: string) =>
+  useQuery({
+    queryKey: ['llm-providers', team],
+    queryFn: () => api<{ providers: LlmProvider[] }>('/v1/llm/providers').then(r => r.providers),
+  })
+
+/** Asks the provider live, so it is cached for 5 minutes and not retried on errors. */
+export const useLlmModels = (team: string, provider: LlmProviderId | null) =>
+  useQuery({
+    queryKey: ['llm-models', team, provider],
+    enabled: !!provider,
+    queryFn: () => api<{ models: LlmModel[] }>(`/v1/llm/providers/${provider}/models`).then(r => r.models),
+    staleTime: 5 * 60_000,
+    retry: false,
+  })
+
+export type AskInput = { question: string; types?: ItemType[]; limit?: number }
+
+export const useAsk = () =>
+  useMutation({
+    mutationFn: (body: AskInput) => api<AskResponse>('/v1/ask', { method: 'POST', body: JSON.stringify(body) }),
+  })

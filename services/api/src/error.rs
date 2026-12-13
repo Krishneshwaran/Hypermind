@@ -67,6 +67,24 @@ impl ApiError {
     pub fn unsupported(message: impl Into<String>) -> Self {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, "unsupported", message)
     }
+    pub fn owner_only() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "only the team owner can change settings",
+        )
+    }
+    pub fn llm_not_configured() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "llm_not_configured",
+            "choose an AI provider and model in Settings first",
+        )
+    }
+    /// `message` must be user-safe (the worker builds it without upstream details).
+    pub fn llm_unavailable(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "llm_unavailable", message)
+    }
     /// Logs the real cause; the client only sees a generic message (04 section 1).
     pub fn internal(cause: impl std::fmt::Display) -> Self {
         tracing::error!(error = %cause, "internal error");

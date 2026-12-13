@@ -1,8 +1,8 @@
 """HyperMind Python worker (docs/05-ingestion.md).
 
-Internal HTTP app: `GET /healthz` and `POST /internal/embed` (docs/architecture/04-api-spec.md
-section 4). Only the Rust API calls it, over a private network, with the `X-Internal-Key` header.
-The job loop and extractors are not implemented yet.
+Internal HTTP app: `GET /healthz`, `POST /internal/embed` (docs/architecture/04-api-spec.md
+section 4) and the LLM proxy `/internal/llm/*` (providers, models, generate). Only the Rust API
+calls it, over a private network, with the `X-Internal-Key` header.
 """
 
 from __future__ import annotations
@@ -10,15 +10,27 @@ from __future__ import annotations
 import hmac
 import os
 from contextlib import asynccontextmanager
-from typing import Annotated, Callable
+from typing import Annotated, Callable, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
+from hypermind_worker import llm
 from hypermind_worker.embeddings import IMAGE_MODEL, TEXT_MODEL, Embedder, Kind
 
 MAX_TEXTS = 64
 MAX_CHARS = 2000
+MAX_PROMPT_CHARS = 60_000
+
+
+class GenerateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    provider: Literal["openai", "anthropic", "gemini", "ollama"]
+    model: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._:/@-]+$")]
+    system: Annotated[str, Field(max_length=8000)]
+    prompt: Annotated[str, Field(min_length=1, max_length=MAX_PROMPT_CHARS)]
+    max_tokens: Annotated[int, Field(ge=16, le=8000)] = 4000
 
 
 class EmbedRequest(BaseModel):
@@ -70,6 +82,29 @@ def create_app(internal_key: str, embedder_factory: Callable[[], Embedder]) -> F
         embedder: Embedder = request.app.state.embedder
         vectors = embedder.embed_queries(body.texts, body.kinds)
         return {**vectors, "models": {k: embedder.models[k] for k in body.kinds}}
+
+    # LLM proxy for the Rust API (decision D1). Provider keys live only in this process's environment.
+    def llm_call(fn: Callable[[], object]) -> object:
+        try:
+            return fn()
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail={"code": "invalid_request", "message": str(e)}) from e
+        except llm.LlmError as e:
+            raise HTTPException(status_code=503, detail={"code": "llm_unavailable", "message": str(e)}) from e
+
+    @app.get("/internal/llm/providers", dependencies=[Depends(require_key)])
+    def llm_providers() -> dict[str, object]:
+        return {"providers": llm.list_providers()}
+
+    @app.get("/internal/llm/providers/{provider}/models", dependencies=[Depends(require_key)])
+    def llm_models(provider: str) -> dict[str, object]:
+        return {"models": llm_call(lambda: llm.list_models(provider))}
+
+    @app.post("/internal/llm/generate", dependencies=[Depends(require_key)])
+    def llm_generate(body: GenerateRequest) -> dict[str, object]:
+        text = llm_call(lambda: llm.generate(body.provider, body.model, body.system, body.prompt,
+                                             max_tokens=body.max_tokens))
+        return {"text": text}
 
     return app
 
