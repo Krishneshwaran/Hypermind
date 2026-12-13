@@ -110,7 +110,11 @@ def create_app(internal_key: str, embedder_factory: Callable[[], Embedder]) -> F
 
     @app.get("/internal/llm/providers", dependencies=[Depends(require_key)])
     def llm_providers() -> dict[str, object]:
-        return {"providers": llm.list_providers()}
+        from hypermind_worker import transcript, video
+
+        return {"providers": llm.list_providers(),
+                "audio": {"elevenlabs": bool(os.environ.get("ELEVENLABS_API_KEY")), "local": transcript.local_available()},
+                "video": {"gemini": bool(os.environ.get("GEMINI_API_KEY")), "local": video.local_available()}}
 
     @app.get("/internal/llm/providers/{provider}/models", dependencies=[Depends(require_key)])
     def llm_models(provider: str) -> dict[str, object]:

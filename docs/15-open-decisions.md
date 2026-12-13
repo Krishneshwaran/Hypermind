@@ -30,25 +30,25 @@ result and the date when resolved.
 | D21 | API details missing from `04-api-spec.md`, proposed in `api/openapi.yaml` (each marked [OPEN] there) | List/detail/similar/collections/`events/ticket` response bodies; where `existing_item_id` sits in the 409 body; `X-Team-Id` is not sent to `/v1/me`, `POST /v1/teams` and `POST /v1/invites/{code}/accept` (04 and 12 say every request) | Hour 0 | C | |
 | D22 | Qdrant Cloud cluster: region and account owner | Free cluster in a region near the API host (Neon is AWS us-east-2); owner keeps it active (free clusters are suspended after 1 week unused, deleted after 4 weeks) | Hour 0 | D | Cluster created 2026-12-03 in AWS **eu-central-1** (Neon is us-east-2, so API-to-Qdrant calls cross the Atlantic; check in V27). Owner not recorded. Key in use is a manage key; replace with read-only (API) and write (worker) keys |
 | D23 | Evaluate EmbeddingGemma 2 (text, image, video, audio in one 768-d space, Apache-2.0) as a later replacement | Only after V28; needs PyTorch + sentence-transformers in the worker | After demo | D | |
-| D24 | Reel plan (16): keep the 720p video after processing | Keep in R2 (~3-10 MB/reel; re-analysis, in-app player) / delete after processing | Phase 1 | Team | |
-| D25 | Reel plan (16): scene detection | PySceneDetect / PyAV frame-difference check | Phase 1 | D | |
-| D26 | Reel plan (16): where new reel details live | New `items` columns / one `items.source_meta` jsonb | Phase 1 | C | |
+| D24 | Reel plan (16): keep the 720p video after processing | Keep in R2 (~3-10 MB/reel; re-analysis, in-app player) / delete after processing | Phase 1 | Team | Decided 2026-12-14: delete by default; team setting `keep_video` keeps it. |
+| D25 | Reel plan (16): scene detection | PySceneDetect / PyAV frame-difference check | Phase 1 | D | Decided 2026-12-14: PyAV frame difference at 4 fps (threshold 0.18) + dHash dedupe, max 30 frames, at least one per 2 s. No OpenCV needed. |
+| D26 | Reel plan (16): where new reel details live | New `items` columns / one `items.source_meta` jsonb | Phase 1 | C | Decided 2026-12-14: one `items.source_meta` jsonb (migration 0008); filter fields copied to Qdrant payload. |
 | D27 | Reel plan (16): README notice on Instagram terms (downloading breaks them; no public hosted downloader) | Wording | Before open-sourcing | Team | |
-| D28 | Reel plan (16): segment length | Scene-based, max 10 s / fixed windows | Phase 3 | D | |
+| D28 | Reel plan (16): segment length | Scene-based, max 10 s / fixed windows | Phase 3 | D | Decided 2026-12-14: scene-based, at most 10 s (video); speaker turn / pause, at most 60 s (audio). |
 | D29 | Reel plan (16): default audio provider when both exist | ElevenLabs Scribe / local (Demucs + WhisperX + pyannote) | Phase 2 | Team | Both will be supported (2026-12-13); default open. |
 | D30 | Reel plan (16): default video provider when both exist | Gemini whole-video / local Qwen3-VL or SmolVLM2 | Phase 4 | Team | Both will be supported (2026-12-13); default open. |
 | D31 | Reel plan (16): part length for long videos sent to the video model | — | Phase 4 | D | |
-| D32 | Reel plan (16): accepted audio file types and size limit for audio items | e.g. mp3, m4a, wav, ogg, opus; limit with D13 | Phase 5 | C | |
+| D32 | Reel plan (16): accepted audio file types and size limit for audio items | e.g. mp3, m4a, wav, ogg, opus; limit with D13 | Phase 5 | C | Decided 2026-12-14: audio/video up to 100 MB, other files 25 MB; types listed in api/openapi.yaml createUpload. |
 | D33 | Reel plan (16): consent wording on the audio Save screen | — | Phase 5 | Team | |
-| D34 | Reel plan (16): text document types to accept first | .txt / .md / .pdf / .docx | Phase 6 | C | |
-| D35 | Reel plan (16): item types for text | New `note` / `snippet` types / reuse `page` | Phase 6 | C | |
-| D36 | Reel plan (16): edit history for notes | Keep old versions / latest only | Phase 6 | Team | |
-| D37 | Reel plan (16): secrets detected in pasted text | Block saving / warn and skip indexing the secret | Phase 6 | Team | |
+| D34 | Reel plan (16): text document types to accept first | .txt / .md / .pdf / .docx | Phase 6 | C | Decided 2026-12-14: .txt, .md, .pdf (pypdf 6.21.4), .docx (python-docx 1.2.0). |
+| D35 | Reel plan (16): item types for text | New `note` / `snippet` types / reuse `page` | Phase 6 | C | Decided 2026-12-14: new types `note` and `snippet` (and `audio`), migration 0008; before it they are stored as `page`. |
+| D36 | Reel plan (16): edit history for notes | Keep old versions / latest only | Phase 6 | Team | Decided 2026-12-14: keep old versions (`item_edits`). |
+| D37 | Reel plan (16): secrets detected in pasted text | Block saving / warn and skip indexing the secret | Phase 6 | Team | Decided 2026-12-14: block saving (422 `secret_detected`); the worker also redacts as a second line. |
 | D38 | Roadmap (17): browser extension "remember pages I read" mode | Offer it (off by default) / do not offer; default never-recorded sites | R4 | Team | |
 | D39 | Roadmap (17): inbound email service for the forward-to address | — | R9 | C | |
-| D40 | Roadmap (17): spaced review algorithm | FSRS / SM-2 | R7 | D | |
+| D40 | Roadmap (17): spaced review algorithm | FSRS / SM-2 | R7 | D | Decided 2026-12-14: SM-2 (again/hard/good/easy). |
 | D41 | Roadmap (17): text-to-speech provider for voice ask | Cloud / local | R8 | Team | |
-| D42 | Roadmap (17): spaces data model | Item owned by a personal space, shared to teams; migrate existing team items | R1 | C | |
+| D42 | Roadmap (17): spaces data model | Item owned by a personal space, shared to teams; migrate existing team items | R1 | C | Decided 2026-12-14: a personal space is a team of one (`teams.kind = personal`); sharing copies the item into the other space, so every query stays filtered by one team_id. |
 | D43 | Roadmap (17): privacy rules for automatic capture | Pause switch, indicator, excluded apps and sites | R3 | Team | |
 | D44 | Roadmap (17): recap delivery | In-app only / also email | R5 | Team | |
 | D45 | Roadmap (17): bookmark sources to import first | Pocket, Raindrop, YouTube Watch Later, X, Reddit | R9 | Team | |

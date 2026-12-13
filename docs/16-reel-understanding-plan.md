@@ -1,6 +1,6 @@
 # 16 — Upgrade plan: full reel understanding
 
-Status: **plan, not built** (written 2026-12-13). Goal: when someone saves a reel, HyperMind keeps
+Status: **built 2026-12-14** on branch `upgrade/knowledge-pipeline` (plan written 2026-12-13). Needs migrations 0007 + 0008 applied; local models are implemented but not installed. See the build notes at the end. Goal: when someone saves a reel, HyperMind keeps
 *everything* in it (details, cover, every distinct scene, all audio, on-screen text, what is shown)
 and stores it so search, Ask and MCP can find the exact moment that answers a question.
 
@@ -290,3 +290,17 @@ Each phase ends with: worker and API tests, a real reel or recording processed e
 | V39 | Which of OpenAI, Anthropic, Ollama accept video input directly |
 | V40 | Licence of the Qwen3-VL weights we would use |
 | V41 | Audio file sizes and formats from iOS / Android recorders and share sheets |
+
+## 15. Build notes (2026-12-14)
+
+| Part | Where | Tested |
+|------|-------|--------|
+| Details, cover, scene frames (WebP), raw JSON | worker `meta.py`, `frames.py`, `media.download`, `pipeline.extract_reel` | unit tests; real video file for frames |
+| Transcripts: ElevenLabs (diarize), local WhisperX + Demucs + pyannote, faster-whisper | `transcript.py` | mocked HTTP; local engines import lazily, not installed |
+| Video: Gemini whole video, local transformers model, key frames, OCR cross-check | `video.py` | mocked HTTP |
+| Timeline segments + summary card | `segments.py`, chunks `segment` / `summary` | unit tests |
+| Audio items (upload, record, links) | `pipeline.process_audio_file`, web Save > Record / File | unit tests |
+| Text items, secret block, document reading | `textitems.py`, API `secret_detected` | unit tests; real save in the browser |
+| Storage at schema 6/7/8 | `jobs.store` | fake-DB test per level; real note saved and deleted |
+
+Not tested against live providers: no LLM / Gemini key was set, and migration 0008 was not applied.

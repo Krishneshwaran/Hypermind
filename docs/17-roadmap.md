@@ -1,6 +1,6 @@
 # 17 — Roadmap: a mind of everything I see
 
-Status: **plan, not built** (written 2026-12-13). Goal: HyperMind keeps everything a person or team
+Status: **built 2026-12-14** on branch `upgrade/knowledge-pipeline` (plan written 2026-12-13). Needs migrations 0007 + 0008 applied; local models are implemented but not installed. See the build notes at the end. Goal: HyperMind keeps everything a person or team
 sees (reels, pages, screenshots, notes, audio, documents) and lets them find, revisit and use it at
 any time. This document lists the features beyond the reel/audio/text pipeline in
 [16-reel-understanding-plan.md](16-reel-understanding-plan.md), which they build on.
@@ -110,3 +110,15 @@ Each phase ends with tests, a real end-to-end check on the web app, and the docs
 | D45 | Which bookmark sources to import first |
 | V42 | Automatic screenshot capture on iOS and Android: what each platform allows |
 | V43 | Export / API access for Pocket, Raindrop, YouTube Watch Later, X bookmarks, Reddit saved |
+
+## 10. Build notes (2026-12-14)
+
+Built: spaces ("My mind", copy to another space), timeline view, fuzzy recall (search filters + segments),
+connections ("Related" from item vectors), people and creator pages, AI topic pages and daily/weekly recaps
+(worker `knowledge.py`), resurface, spaced review (SM-2), Ask filters and output modes (compare, checklist,
+draft, slides, skill), export (JSON / Markdown), forget a period, bookmark import, forward-to email (needs a
+mail provider), browser extension (`apps/extension`).
+
+Not built: automatic screenshot inbox on phones (mobile apps out of scope for now; V42), photo
+perspective correction, voice ask (D41), context reminders inside MCP (5.4), automatic "pages I read"
+mode in the extension (D38, D43), continuous sync with bookmark services.
