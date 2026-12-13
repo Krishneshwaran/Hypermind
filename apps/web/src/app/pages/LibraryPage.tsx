@@ -1,7 +1,7 @@
-import { TYPE_LABEL } from '@/lib/format'
+﻿import { TYPE_LABEL } from '@/lib/format'
 import { Loader2 } from 'lucide-react'
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useItems } from '@/api/hooks'
 import { ITEM_TYPES, type ItemType } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -11,6 +11,7 @@ import { Drawer } from '@lucasmarkes/hairline/react'
 import { ErrorNotice, PageHeader } from '../components/common'
 import { HairlineState } from '../components/HairlineState'
 import { ItemCard } from '../components/ItemCard'
+import { ResurfaceStrip } from './KnowledgePages'
 import { useSession } from '../session'
 
 const STATUSES = [
@@ -40,7 +41,9 @@ export function LibraryPage() {
   const { team } = useSession()
   const [types, setTypes] = useState<ItemType[]>([])
   const [status, setStatus] = useState<string | null>(null)
-  const q = useItems(team.id, { types, status })
+  const [params, setParams] = useSearchParams()
+  const tag = params.get('tag') ?? undefined
+  const q = useItems(team.id, { types, status, tag })
   const items = q.data?.pages.flatMap(p => p.items) ?? []
 
   const toggleType = (t: ItemType) => setTypes(ts => (ts.includes(t) ? ts.filter(x => x !== t) : [...ts, t]))
@@ -71,6 +74,11 @@ export function LibraryPage() {
         ))}
       </div>
 
+      {tag && (
+        <p className="text-sm">Tagged <b>#{tag}</b> Â· <button type="button" className="cursor-pointer underline" onClick={() => setParams({})}>show all</button></p>
+      )}
+      {!tag && !types.length && !status && <ResurfaceStrip />}
+
       <ErrorNotice error={q.error} />
 
       {q.isPending ? (
@@ -81,7 +89,7 @@ export function LibraryPage() {
         </div>
       ) : items.length === 0 ? (
         <HairlineState figure={Drawer} label="An empty drawer">
-          {types.length || status ? (
+          {types.length || status || tag ? (
             'Nothing matches these filters.'
           ) : (
             <>

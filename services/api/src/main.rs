@@ -132,11 +132,56 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/tokens/{id}", axum::routing::delete(tokens::revoke))
         .with_state(state)
         .merge(mcp_routes)
+        // Browser extension (docs/17 section 3.1): only chrome-extension:// / moz-extension:// origins,
+        // and only extension IDs listed in HYPERMIND_EXTENSION_IDS when it is set. No cookies are used
+        // (bearer tokens), so credentials stay off.
+        .layer(extension_cors())
         // Nothing may hang forever: any request still running after 60 s gets 408.
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(60),
         ))
+}
+
+/// CORS for the browser extension only (the web app is same-origin through the Vite proxy).
+fn extension_cors() -> tower_http::cors::CorsLayer {
+    use axum::http::{HeaderName, HeaderValue, Method, header};
+    use tower_http::cors::{AllowOrigin, CorsLayer};
+    let ids: Vec<String> = std::env::var("HYPERMIND_EXTENSION_IDS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _| {
+            extension_origin_allowed(origin.to_str().unwrap_or(""), &ids)
+        }))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            HeaderName::from_static("x-team-id"),
+        ])
+        .max_age(Duration::from_secs(600))
+}
+
+fn extension_origin_allowed(origin: &str, ids: &[String]) -> bool {
+    let id = origin
+        .strip_prefix("chrome-extension://")
+        .or_else(|| origin.strip_prefix("moz-extension://"));
+    match id {
+        Some(id) if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => {
+            ids.is_empty() || ids.iter().any(|x| x == id)
+        }
+        _ => false,
+    }
 }
 
 /// `GET /healthz`: 200 `ok` while the process is up (04 section 3.10).
@@ -278,8 +323,20 @@ async fn main() {
 
 #[cfg(test)]
 mod network_tests {
-    use super::is_private_lan_ip;
+    use super::{extension_origin_allowed, is_private_lan_ip};
     use std::net::IpAddr;
+
+    #[test]
+    fn cors_only_for_extensions() {
+        assert!(extension_origin_allowed("chrome-extension://abcdefgh", &[]));
+        assert!(extension_origin_allowed("moz-extension://1b2c-3d", &[]));
+        assert!(!extension_origin_allowed("https://evil.example", &[]));
+        assert!(!extension_origin_allowed("chrome-extension://", &[]));
+        assert!(!extension_origin_allowed("chrome-extension://a/b", &[]));
+        let ids = vec!["abc".to_string()];
+        assert!(extension_origin_allowed("chrome-extension://abc", &ids));
+        assert!(!extension_origin_allowed("chrome-extension://xyz", &ids));
+    }
 
     #[test]
     fn private_lan_check_rejects_loopback_and_public_addresses() {
@@ -377,7 +434,10 @@ mod tests {
             ("PATCH", "/v1/items/00000000-0000-0000-0000-000000000001"),
             ("DELETE", "/v1/items/00000000-0000-0000-0000-000000000001"),
             ("POST", "/v1/uploads"),
-            ("PUT", "/v1/uploads/00000000-0000-0000-0000-000000000001/content"),
+            (
+                "PUT",
+                "/v1/uploads/00000000-0000-0000-0000-000000000001/content",
+            ),
             ("POST", "/v1/spaces/personal"),
             ("GET", "/v1/timeline"),
             ("GET", "/v1/topics"),

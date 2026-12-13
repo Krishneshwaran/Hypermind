@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "HyperMind",
+  "version": "0.1.0",
+  "description": "Save the page, a selection, a link or an image to your HyperMind space in one click.",
+  "action": { "default_popup": "popup.html", "default_title": "Save to HyperMind" },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "options_page": "options.html",
+  "permissions": ["activeTab", "contextMenus", "storage", "scripting"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "commands": {
+    "save-page": { "suggested_key": { "default": "Alt+Shift+S" }, "description": "Save this page to HyperMind" }
+  }
+}

@@ -26,11 +26,18 @@ export function SearchPage() {
   const q = params.get('q') ?? ''
   const mode = (params.get('mode') as SearchMode) || 'all'
   const types = (params.get('types')?.split(',').filter(Boolean) ?? []) as ItemType[]
+  const since = params.get('since') ?? undefined
+  const hashtag = params.get('hashtag') ?? undefined
+  const creator = params.get('creator') ?? undefined
 
-  const search = useSearch(team.id, q, mode, types)
+  const search = useSearch(team.id, q, mode, types, { since, hashtag, creator })
 
-  function update(next: { q?: string; mode?: SearchMode; types?: ItemType[] }) {
+  function update(next: { q?: string; mode?: SearchMode; types?: ItemType[]; since?: string | null }) {
     const p = new URLSearchParams(params)
+    if (next.since !== undefined) {
+      if (next.since) p.set('since', next.since)
+      else p.delete('since')
+    }
     if (next.q !== undefined) p.set('q', next.q)
     if (next.mode) p.set('mode', next.mode)
     if (next.types?.length) p.set('types', next.types.join(','))
@@ -59,6 +66,17 @@ export function SearchPage() {
             </button>
           ))}
         </div>
+        <select aria-label="Saved" value={since ? (Date.now() - new Date(since).getTime() < 8 * 86_400_000 ? 'week' : Date.now() - new Date(since).getTime() < 32 * 86_400_000 ? 'month' : 'year') : ''}
+          onChange={e => update({ since: e.target.value ? new Date(Date.now() - ({ week: 7, month: 31, year: 365 } as Record<string, number>)[e.target.value] * 86_400_000).toISOString() : null })}
+          className="h-8 cursor-pointer rounded-full border bg-card px-3 text-xs">
+          <option value="">Any time</option><option value="week">Last 7 days</option><option value="month">Last month</option><option value="year">Last year</option>
+        </select>
+        {(hashtag || creator) && (
+          <button type="button" onClick={() => { const p = new URLSearchParams(params); p.delete('hashtag'); p.delete('creator'); setParams(p) }}
+            className="h-8 cursor-pointer rounded-full border border-nav-ink bg-nav-ink px-3 text-xs text-white">
+            {hashtag ? `#${hashtag}` : `@${creator}`} ✕
+          </button>
+        )}
         {ITEM_TYPES.map(t => (
           <button
             key={t}

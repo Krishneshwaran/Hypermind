@@ -9,6 +9,8 @@ import { ErrorNotice } from './components/common'
 import { Shell } from './components/Shell'
 import { AskPage } from './pages/AskPage'
 import { ItemPage } from './pages/ItemPage'
+import { PeoplePage, RecapsPage, ReviewPage, TopicPage, TopicsPage } from './pages/KnowledgePages'
+import { TimelinePage } from './pages/TimelinePage'
 import { LibraryPage } from './pages/LibraryPage'
 import { MapPage } from './pages/MapPage'
 import { SavePage } from './pages/SavePage'
@@ -81,6 +83,12 @@ function Gate() {
           <Route path="save" element={<SavePage />} />
           <Route path="search" element={<SearchPage />} />
           <Route path="ask" element={<AskPage />} />
+          <Route path="timeline" element={<TimelinePage />} />
+          <Route path="topics" element={<TopicsPage />} />
+          <Route path="topics/:id" element={<TopicPage />} />
+          <Route path="recaps" element={<RecapsPage />} />
+          <Route path="review" element={<ReviewPage />} />
+          <Route path="people" element={<PeoplePage />} />
           <Route path="map" element={<MapPage />} />
           <Route path="items/:id" element={<ItemPage />} />
           <Route path="settings" element={<SettingsPage />} />

@@ -1,8 +1,8 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './client'
 import type {
-  AskResponse, ItemDetail, ItemList, ItemSummary, ItemType, LlmModel, LlmProvider, LlmProviderId, Me, SearchResult,
-  TeamSettings, TeamWithRole,
+  AskMode, AskResponse, Capabilities, ItemDetail, ItemList, ItemSummary, ItemType, LlmModel, LlmProviderId, Me, People,
+  Recap, ReviewCard, SearchResult, TeamSettings, TeamWithRole, TimelineDay, Topic, TopicPage,
 } from './types'
 
 export const useMe = (enabled = true) =>
@@ -17,17 +17,43 @@ export function useCreateTeam() {
   })
 }
 
-export type LibraryFilter = { types: ItemType[]; status: string | null }
+/** "My mind": the caller's private space (docs/17 section 7.1). */
+export function usePersonalSpace() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => api<{ space: TeamWithRole }>('/v1/spaces/personal', { method: 'POST', team: false }).then(r => r.space),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['me'] }),
+  })
+}
+
+export type LibraryFilter = {
+  types: ItemType[]
+  status: string | null
+  since?: string
+  until?: string
+  creator?: string
+  hashtag?: string
+  saved_by?: string
+  tag?: string
+}
+
+function filterParams(f: LibraryFilter): URLSearchParams {
+  const p = new URLSearchParams()
+  if (f.types.length) p.set('types', f.types.join(','))
+  if (f.status) p.set('status', f.status)
+  for (const k of ['since', 'until', 'creator', 'hashtag', 'saved_by', 'tag'] as const) if (f[k]) p.set(k, f[k]!)
+  return p
+}
 
 /** Library: newest first. Polls every 3 s while anything is still queued or processing. */
-export function useItems(team: string, filter: LibraryFilter) {
+export function useItems(team: string, filter: LibraryFilter, enabled = true) {
   return useInfiniteQuery({
     queryKey: ['items', team, filter],
+    enabled,
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) => {
-      const p = new URLSearchParams({ limit: '30' })
-      if (filter.types.length) p.set('types', filter.types.join(','))
-      if (filter.status) p.set('status', filter.status)
+      const p = filterParams(filter)
+      p.set('limit', '30')
       if (pageParam) p.set('cursor', pageParam)
       return api<ItemList>(`/v1/items?${p}`)
     },
@@ -44,7 +70,23 @@ export const useItem = (team: string, id: string) =>
     refetchInterval: q => (q.state.data && ['queued', 'processing'].includes(q.state.data.status) ? 3000 : false),
   })
 
-export type SaveInput = { url?: string; text?: string; note?: string; tags?: string[]; type_hint?: ItemType }
+export const useSimilar = (team: string, id: string, enabled: boolean) =>
+  useQuery({
+    queryKey: ['similar', team, id],
+    enabled,
+    queryFn: () => api<{ items: ItemSummary[] }>(`/v1/items/${id}/similar?limit=6`).then(r => r.items),
+    staleTime: 5 * 60_000,
+  })
+
+export const useEdits = (team: string, id: string, enabled: boolean) =>
+  useQuery({
+    queryKey: ['edits', team, id],
+    enabled,
+    retry: false,
+    queryFn: () => api<{ edits: { edited_by: string; edited_at: string; old_text: string }[] }>(`/v1/items/${id}/edits`).then(r => r.edits),
+  })
+
+export type SaveInput = { url?: string; text?: string; upload_id?: string; note?: string; tags?: string[]; type_hint?: ItemType }
 
 export function useSaveItem() {
   const qc = useQueryClient()
@@ -54,15 +96,67 @@ export function useSaveItem() {
   })
 }
 
-export type SearchMode = 'all' | 'text' | 'image'
+export type ItemPatch = {
+  note?: string | null
+  tags?: string[]
+  title?: string
+  text?: string
+  speaker_names?: Record<string, string>
+}
 
-export const useSearch = (team: string, q: string, mode: SearchMode, types: ItemType[]) =>
+export function useUpdateItem(team: string, id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: ItemPatch) => api<{ item: ItemSummary }>(`/v1/items/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['item', team, id] })
+      void qc.invalidateQueries({ queryKey: ['items'] })
+      void qc.invalidateQueries({ queryKey: ['edits', team, id] })
+    },
+  })
+}
+
+export function useDeleteItem() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => api<void>(`/v1/items/${id}`, { method: 'DELETE' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['items'] }),
+  })
+}
+
+export const useShareItem = (id: string) =>
+  useMutation({
+    mutationFn: (teamId: string) =>
+      api<{ item: ItemSummary }>(`/v1/items/${id}/share`, { method: 'POST', body: JSON.stringify({ team_id: teamId }) }),
+  })
+
+export const markOpened = (id: string) => api<void>(`/v1/items/${id}/opened`, { method: 'POST' }).catch(() => {})
+
+/** Uploads a file through the API, then marks it complete (docs/16 sections 6-7). */
+export async function uploadFile(file: File | Blob, filename: string, onProgress?: (s: string) => void): Promise<string> {
+  const type = (file.type || 'application/octet-stream').split(';')[0]
+  onProgress?.('Preparing upload…')
+  const t = await api<{ upload_id: string }>('/v1/uploads', {
+    method: 'POST',
+    body: JSON.stringify({ filename, content_type: type, size_bytes: file.size }),
+  })
+  onProgress?.('Uploading…')
+  await api<void>(`/v1/uploads/${t.upload_id}/content`, { method: 'PUT', body: file, headers: { 'Content-Type': type } })
+  await api(`/v1/uploads/${t.upload_id}/complete`, { method: 'POST' })
+  return t.upload_id
+}
+
+export type SearchMode = 'all' | 'text' | 'image'
+export type SearchFilters = { types: ItemType[]; since?: string; until?: string; creator?: string; hashtag?: string }
+
+export const useSearch = (team: string, q: string, mode: SearchMode, types: ItemType[], extra: Omit<SearchFilters, 'types'> = {}) =>
   useQuery({
-    queryKey: ['search', team, q, mode, types],
+    queryKey: ['search', team, q, mode, types, extra],
     enabled: q.trim().length > 0,
     queryFn: () => {
       const p = new URLSearchParams({ q, mode, limit: '20' })
       if (types.length) p.set('types', types.join(','))
+      for (const [k, v] of Object.entries(extra)) if (v) p.set(k, v)
       return api<{ results: SearchResult[] }>(`/v1/search?${p}`).then(r => r.results)
     },
     staleTime: 60_000,
@@ -89,7 +183,6 @@ export function useRevokeToken() {
   })
 }
 
-
 // ------------------------------------------------------------------ AI answers and settings (D1)
 
 export const useSettings = (team: string) =>
@@ -98,17 +191,19 @@ export const useSettings = (team: string) =>
 export function useSaveSettings(team: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: Omit<TeamSettings, 'updated_at'>) =>
+    mutationFn: (body: Partial<Omit<TeamSettings, 'updated_at'>> & Pick<TeamSettings, 'llm_provider' | 'llm_model' | 'frame_descriptions'>) =>
       api<TeamSettings>('/v1/settings', { method: 'PUT', body: JSON.stringify(body) }),
     onSuccess: s => qc.setQueryData(['settings', team], s),
   })
 }
 
-export const useLlmProviders = (team: string) =>
-  useQuery({
-    queryKey: ['llm-providers', team],
-    queryFn: () => api<{ providers: LlmProvider[] }>('/v1/llm/providers').then(r => r.providers),
-  })
+export const useCapabilities = (team: string) =>
+  useQuery({ queryKey: ['llm-providers', team], queryFn: () => api<Capabilities>('/v1/llm/providers') })
+
+export const useLlmProviders = (team: string) => {
+  const q = useCapabilities(team)
+  return { ...q, data: q.data?.providers }
+}
 
 /** Asks the provider live, so it is cached for 5 minutes and not retried on errors. */
 export const useLlmModels = (team: string, provider: LlmProviderId | null) =>
@@ -120,9 +215,91 @@ export const useLlmModels = (team: string, provider: LlmProviderId | null) =>
     retry: false,
   })
 
-export type AskInput = { question: string; types?: ItemType[]; limit?: number }
+export type AskInput = {
+  question: string
+  types?: ItemType[]
+  limit?: number
+  since?: string
+  until?: string
+  creator?: string
+  hashtag?: string
+  item_ids?: string[]
+  mode?: AskMode
+}
 
 export const useAsk = () =>
   useMutation({
     mutationFn: (body: AskInput) => api<AskResponse>('/v1/ask', { method: 'POST', body: JSON.stringify(body) }),
+  })
+
+// ------------------------------------------------------------------ library (docs/17)
+
+export const useTimeline = (team: string, since: string, until: string) =>
+  useQuery({
+    queryKey: ['timeline', team, since, until],
+    queryFn: () => {
+      const p = new URLSearchParams({ since, until, tz_offset_min: String(-new Date().getTimezoneOffset()) })
+      return api<{ days: TimelineDay[] }>(`/v1/timeline?${p}`).then(r => r.days)
+    },
+  })
+
+export const usePeople = (team: string) => useQuery({ queryKey: ['people', team], queryFn: () => api<People>('/v1/people') })
+
+export const useTopics = (team: string) =>
+  useQuery({ queryKey: ['topics', team], queryFn: () => api<{ topics: Topic[] }>('/v1/topics').then(r => r.topics) })
+
+export const useTopic = (team: string, id: string) =>
+  useQuery({ queryKey: ['topic', team, id], queryFn: () => api<{ topic: TopicPage }>(`/v1/topics/${id}`).then(r => r.topic) })
+
+export const useRecaps = (team: string, period: 'day' | 'week') =>
+  useQuery({
+    queryKey: ['recaps', team, period],
+    queryFn: () => api<{ recaps: Recap[] }>(`/v1/recaps?period=${period}`).then(r => r.recaps),
+  })
+
+export const useResurface = (team: string) =>
+  useQuery({
+    queryKey: ['resurface', team],
+    queryFn: () => api<{ on_this_day: ItemSummary[]; never_opened: ItemSummary[]; rediscover: ItemSummary[] }>('/v1/resurface'),
+    staleTime: 10 * 60_000,
+  })
+
+export const useReview = (team: string) =>
+  useQuery({ queryKey: ['review', team], queryFn: () => api<{ cards: ReviewCard[]; due: number; total: number }>('/v1/review') })
+
+export function useGrade(team: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, grade }: { id: string; grade: 'again' | 'hard' | 'good' | 'easy' }) =>
+      api<{ due_at: string }>(`/v1/review/${id}`, { method: 'POST', body: JSON.stringify({ grade }) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['review', team] }),
+  })
+}
+
+export function useForgetRange() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { since: string; until: string; only_mine: boolean }) =>
+      api<{ deleted: number }>('/v1/forget', { method: 'POST', body: JSON.stringify(body) }),
+    onSuccess: () => qc.invalidateQueries(),
+  })
+}
+
+export function useImport() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { content: string; tags: string[] }) =>
+      api<{ found: number; created: number; duplicates: number; invalid: number; skipped: number }>('/v1/import', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['items'] }),
+  })
+}
+
+export const useInbound = (team: string) =>
+  useQuery({
+    queryKey: ['inbound', team],
+    retry: false,
+    queryFn: () => api<{ address: string | null; configured: boolean }>('/v1/inbound'),
   })
