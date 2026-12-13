@@ -32,6 +32,7 @@ tags:
   - name: search
   - name: ask
   - name: settings
+  - name: library
   - name: collections
   - name: map
   - name: events
@@ -292,6 +293,22 @@ paths:
         - name: tag
           in: query
           schema: { type: string }
+        - name: since
+          in: query
+          description: Saved at or after (timeline view).
+          schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          description: Saved before.
+          schema: { type: string, format: date-time }
+        - name: creator
+          in: query
+          description: Creator handle or name (needs migration 0008, else 409).
+          schema: { type: string }
+        - name: hashtag
+          in: query
+          description: Hashtag without `#` (needs migration 0008, else 409).
+          schema: { type: string }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
       responses:
@@ -336,18 +353,30 @@ paths:
     patch:
       tags: [items]
       operationId: updateItem
-      summary: Change note or tags
+      summary: Change note, tags, title, the text of a text item, or speaker names
+      description: >
+        Note and tags: any member. Title, text and speaker names: the person who saved it or the
+        team owner. A new `text` (text items only) keeps the old version in the edit history
+        (migration 0008) and re-queues the item. Text with credentials is refused (422 `secret_detected`).
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               properties:
-                note: { type: [string, "null"] }
+                note: { type: [string, "null"], maxLength: 2000 }
                 tags:
                   type: array
-                  items: { type: string }
+                  maxItems: 20
+                  items: { type: string, maxLength: 50 }
+                title: { type: string, maxLength: 300 }
+                text: { type: string, maxLength: 100000 }
+                speaker_names:
+                  type: object
+                  description: 'Display names for labels, e.g. {"Speaker 1": "Ravi"}. Needs migration 0008.'
+                  additionalProperties: { type: string, maxLength: 60 }
       responses:
         "200":
           description: OK
@@ -366,11 +395,86 @@ paths:
       tags: [items]
       operationId: deleteItem
       summary: Delete an item (item owner or team owner only)
+      description: Removes passages, frames, vectors and stored files too (docs/17 section 7.2).
       responses:
         "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/items/{id}/edits:
+    get:
+      tags: [items]
+      operationId: listItemEdits
+      summary: Earlier versions of a text item (newest first, at most 50; migration 0008)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [edits]
+                properties:
+                  edits:
+                    type: array
+                    items:
+                      type: object
+                      required: [edited_by, edited_at, old_text]
+                      properties:
+                        edited_by: { type: string }
+                        edited_at: { type: string, format: date-time }
+                        old_text: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/NeedsMigration" }
+
+  /v1/items/{id}/share:
+    post:
+      tags: [items]
+      operationId: shareItem
+      summary: Copy a link or text item into another space the caller belongs to
+      description: Each space owns its copy (D42), so every query stays filtered by one team. Uploads cannot be shared yet (422).
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [team_id]
+              additionalProperties: false
+              properties:
+                team_id: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Copied (queued in the target space)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: "#/components/schemas/ItemSummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Duplicate" }
+        "422": { $ref: "#/components/responses/Unsupported" }
+
+  /v1/items/{id}/opened:
+    post:
+      tags: [items]
+      operationId: markItemOpened
+      summary: Remember that the item was opened (for "saved but never opened")
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204": { description: Recorded (no-op before migration 0008) }
 
   /v1/items/{id}/retry:
     post:
@@ -429,9 +533,11 @@ paths:
       operationId: createUpload
       summary: Request a pre-signed upload URL
       description: >
-        Accepted content types [OPEN, 04 section 3.3]: image/png, image/jpeg, image/webp,
-        image/heic, application/pdf, text/markdown, text/plain. Size limit [OPEN]: default 25 MB.
-        Pre-signed URLs depend on Neon object storage support [VERIFY V4].
+        Accepted types (D13 / D32): images (png, jpeg, webp, heic, gif), application/pdf, .docx,
+        text/markdown, text/plain, audio (mpeg, mp4/m4a, wav, ogg, opus, webm, aac, flac) and video
+        (mp4, quicktime, webm). Limits: 100 MB for audio and video, 25 MB otherwise. The key is
+        `hypermind/<team>/uploads/<id>/<name>`. Browsers should use `PUT /v1/uploads/{id}/content`
+        instead of the pre-signed URL (direct PUTs to R2 need bucket CORS rules).
       parameters:
         - $ref: "#/components/parameters/TeamHeader"
       requestBody:
@@ -466,6 +572,28 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "422": { $ref: "#/components/responses/Unsupported" }
+
+  /v1/uploads/{upload_id}/content:
+    put:
+      tags: [uploads]
+      operationId: putUploadContent
+      summary: Upload the file through the API (body = the file; same size and type as declared)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - name: upload_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "204": { description: Stored }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
 
   /v1/uploads/{upload_id}/complete:
     post:
@@ -521,6 +649,16 @@ paths:
         - name: since
           in: query
           schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          schema: { type: string, format: date-time }
+        - name: creator
+          in: query
+          description: Creator handle (reels); matches the `creator` point field.
+          schema: { type: string }
+        - name: hashtag
+          in: query
+          schema: { type: string }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
@@ -596,6 +734,23 @@ paths:
                   maximum: 10
                   default: 6
                   description: How many items to pass to the model.
+                since: { type: string, format: date-time, description: Only items saved at or after. }
+                until: { type: string, format: date-time, description: Only items saved before. }
+                creator: { type: string, description: Only reels by this creator handle. }
+                hashtag: { type: string }
+                item_ids:
+                  type: array
+                  maxItems: 10
+                  description: Use only these items (a selection), e.g. to compare them.
+                  items: { type: string, format: uuid }
+                mode:
+                  type: string
+                  enum: [answer, compare, checklist, draft, slides, skill]
+                  default: answer
+                  description: >
+                    answer = cited answer; compare = where sources agree and differ (needs 2+ items when
+                    item_ids is set); checklist / draft / slides / skill = turn the sources into that
+                    output (docs/17 sections 6.2-6.3).
       responses:
         "200":
           description: OK
@@ -649,6 +804,10 @@ paths:
                 llm_provider: { oneOf: [{ $ref: "#/components/schemas/LlmProviderId" }, { type: "null" }] }
                 llm_model: { type: [string, "null"], minLength: 1, maxLength: 200, pattern: "^[A-Za-z0-9._:/@-]+$" }
                 frame_descriptions: { type: boolean }
+                audio_provider: { type: string, enum: [auto, elevenlabs, local], description: "Speech to text (docs/16 section 5). auto = ElevenLabs if set up, else local, else faster-whisper. Migration 0008." }
+                video_provider: { type: string, enum: [auto, gemini, local, frames, off], description: "Video understanding (docs/16 section 4). frames = key frames to the team's LLM. Migration 0008." }
+                summaries: { type: boolean, description: AI summary cards, topic pages, recaps and review cards (needs a provider). Migration 0008. }
+                keep_video: { type: boolean, description: Keep reel / video files in storage after processing (D24). Migration 0008. }
       responses:
         "200":
           description: Saved
@@ -658,12 +817,13 @@ paths:
         "400": { $ref: "#/components/responses/InvalidRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/NeedsMigration" }
 
   /v1/llm/providers:
     get:
       tags: [settings]
       operationId: listLlmProviders
-      summary: LLM providers this server supports and whether each has a key/URL configured
+      summary: LLM providers, plus the audio and video engines the worker can use
       parameters:
         - $ref: "#/components/parameters/TeamHeader"
       responses:
@@ -673,11 +833,21 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [providers]
+                required: [providers, audio, video]
                 properties:
                   providers:
                     type: array
                     items: { $ref: "#/components/schemas/LlmProvider" }
+                  audio:
+                    type: object
+                    properties:
+                      elevenlabs: { type: boolean, description: ELEVENLABS_API_KEY is set. }
+                      local: { type: boolean, description: WhisperX is installed in the worker. }
+                  video:
+                    type: object
+                    properties:
+                      gemini: { type: boolean, description: GEMINI_API_KEY is set. }
+                      local: { type: boolean, description: LOCAL_VIDEO_MODEL is set and transformers is installed. }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
@@ -713,6 +883,375 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/LlmUnavailable" }
+
+  # ------------------------------------------------------------------ library: a mind of everything (docs/17)
+  /v1/spaces/personal:
+    post:
+      tags: [library]
+      operationId: personalSpace
+      summary: The caller's private space ("My mind"), created on first use (migration 0008)
+      description: Not sent with X-Team-Id. The space appears in `GET /v1/me` with `kind: personal`.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [space]
+                properties:
+                  space: { $ref: "#/components/schemas/TeamWithRole" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/NeedsMigration" }
+
+  /v1/timeline:
+    get:
+      tags: [library]
+      operationId: timeline
+      summary: Items saved per day (default the last 90 days, at most 800 days)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - { name: since, in: query, schema: { type: string, format: date-time } }
+        - { name: until, in: query, schema: { type: string, format: date-time } }
+        - { name: tz_offset_min, in: query, description: Viewer's UTC offset in minutes (330 for India)., schema: { type: integer, minimum: -840, maximum: 840 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [days, since, until]
+                properties:
+                  since: { type: string, format: date-time }
+                  until: { type: string, format: date-time }
+                  days:
+                    type: array
+                    items:
+                      type: object
+                      required: [date, count, types]
+                      properties:
+                        date: { type: string, format: date }
+                        count: { type: integer }
+                        types: { type: object, additionalProperties: { type: integer } }
+
+  /v1/people:
+    get:
+      tags: [library]
+      operationId: people
+      summary: Creators (reel accounts, authors) and teammates with how much they saved
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [creators, savers]
+                properties:
+                  creators:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        creator: { type: string }
+                        handle: { type: [string, "null"] }
+                        count: { type: integer }
+                        last_saved: { type: string, format: date-time }
+                  savers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        user_id: { type: string }
+                        display_name: { type: [string, "null"] }
+                        count: { type: integer }
+                        last_saved: { type: string, format: date-time }
+
+  /v1/topics:
+    get:
+      tags: [library]
+      operationId: listTopics
+      summary: AI topic pages, one per map group with 3+ items (written by the worker)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      responses:
+        "200":
+          description: OK (empty before migration 0008 or without an LLM provider)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [topics]
+                properties:
+                  topics:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        title: { type: string }
+                        item_count: { type: integer }
+                        updated_at: { type: string, format: date-time }
+                        cluster_id: { type: [string, "null"], format: uuid }
+
+  /v1/topics/{id}:
+    get:
+      tags: [library]
+      operationId: getTopic
+      summary: One topic page (Markdown with [n] citations) and its sources
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [topic]
+                properties:
+                  topic:
+                    type: object
+                    properties:
+                      id: { type: string, format: uuid }
+                      title: { type: string }
+                      body: { type: string }
+                      item_count: { type: integer }
+                      updated_at: { type: string, format: date-time }
+                      sources: { type: array, items: { $ref: "#/components/schemas/NumberedSource" } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/recaps:
+    get:
+      tags: [library]
+      operationId: listRecaps
+      summary: Daily or weekly recaps of what was saved (written by the worker)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - { name: period, in: query, schema: { type: string, enum: [day, week], default: week } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 30, default: 6 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recaps]
+                properties:
+                  recaps:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        period: { type: string }
+                        period_start: { type: string, format: date-time }
+                        period_end: { type: string, format: date-time }
+                        body: { type: string }
+                        sources: { type: array, items: { $ref: "#/components/schemas/NumberedSource" } }
+
+  /v1/resurface:
+    get:
+      tags: [library]
+      operationId: resurface
+      summary: Items to look at again (same day in earlier months, never opened, older finds)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [on_this_day, never_opened, rediscover]
+                properties:
+                  on_this_day: { type: array, items: { $ref: "#/components/schemas/ItemSummary" } }
+                  never_opened: { type: array, items: { $ref: "#/components/schemas/ItemSummary" } }
+                  rediscover: { type: array, items: { $ref: "#/components/schemas/ItemSummary" } }
+
+  /v1/review:
+    get:
+      tags: [library]
+      operationId: reviewDue
+      summary: The caller's review cards that are due (spaced repetition, SM-2, D40)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cards, due, total]
+                properties:
+                  due: { type: integer }
+                  total: { type: integer }
+                  cards:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        question: { type: string }
+                        answer: { type: string }
+                        reps: { type: integer }
+                        due_at: { type: string, format: date-time }
+                        item: { type: [object, "null"], properties: { id: { type: string }, title: { type: [string, "null"] }, type: { type: string } } }
+
+  /v1/review/{id}:
+    post:
+      tags: [library]
+      operationId: reviewGrade
+      summary: Grade a card; schedules the next review
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [grade]
+              additionalProperties: false
+              properties:
+                grade: { type: string, enum: [again, hard, good, easy] }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  due_at: { type: string, format: date-time }
+                  interval_days: { type: number }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/export:
+    get:
+      tags: [library]
+      operationId: exportSpace
+      summary: Everything in the space as JSON or one Markdown file (file links are signed for 15 minutes)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - { name: format, in: query, schema: { type: string, enum: [json, markdown], default: json } }
+      responses:
+        "200":
+          description: A downloadable file (Content-Disposition attachment)
+          content:
+            application/json: { schema: { type: object } }
+            text/markdown: { schema: { type: string } }
+
+  /v1/forget:
+    post:
+      tags: [library]
+      operationId: forgetRange
+      summary: Delete everything saved in a time range (yours, or everyone's for the team owner)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [since, until]
+              additionalProperties: false
+              properties:
+                since: { type: string, format: date-time }
+                until: { type: string, format: date-time }
+                only_mine: { type: boolean, default: true }
+      responses:
+        "200":
+          description: Deleted (at most 2000 per call)
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: integer } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /v1/import:
+    post:
+      tags: [library]
+      operationId: importBookmarks
+      summary: Save every link in a bookmarks export (browser HTML, Pocket / Raindrop / Reddit / X CSV, or a plain list)
+      description: At most 300 links per call; duplicates are skipped. Files up to 5 MB.
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              additionalProperties: false
+              properties:
+                content: { type: string, description: The file's text. }
+                tags: { type: array, items: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  found: { type: integer }
+                  created: { type: integer }
+                  duplicates: { type: integer }
+                  invalid: { type: integer }
+                  skipped: { type: integer }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+
+  /v1/inbound:
+    get:
+      tags: [library]
+      operationId: inboundAddress
+      summary: The caller's forward-to address for this space (save+<token>@INBOUND_EMAIL_DOMAIN)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  address: { type: [string, "null"], description: Null until INBOUND_EMAIL_DOMAIN is set. }
+                  configured: { type: boolean }
+
+  /v1/inbound/email:
+    post:
+      tags: [library]
+      operationId: inboundEmail
+      summary: Webhook for the inbound mail provider (D39); authenticated with X-Inbound-Secret
+      security: []
+      parameters:
+        - { name: X-Inbound-Secret, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to]
+              properties:
+                to: { type: string }
+                subject: { type: string }
+                text: { type: string }
+      responses:
+        "202": { description: Saved as a text item }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   # ------------------------------------------------------------------ collections
   /v1/collections:
@@ -1108,6 +1647,14 @@ components:
     LlmNotConfigured:
       description: The team has not chosen an LLM provider and model in Settings (`llm_not_configured`)
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NeedsMigration:
+      description: The feature needs database migration 0008, not applied yet (`needs_migration`)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    SecretDetected:
+      description: >
+        The text contains credentials (`secret_detected`, D37). `error.details.kinds` lists what was
+        found (for example "OpenAI key"), never the values.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     LlmUnavailable:
       description: >
         The provider has no key/URL on the server, rejected the request, or did not answer in
@@ -1137,6 +1684,8 @@ components:
                 - internal
                 - llm_not_configured
                 - llm_unavailable
+                - needs_migration
+                - secret_detected
             message: { type: string }
             details: { type: object, additionalProperties: true }
 
@@ -1146,15 +1695,17 @@ components:
 
     TeamWithRole:
       type: object
-      required: [id, name, role]
+      required: [id, name, role, kind]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         role: { $ref: "#/components/schemas/MemberRole" }
+        kind: { type: string, enum: [team, personal], description: A personal space is a private team of one (docs/17 section 7.1). }
 
     ItemType:
       type: string
-      enum: [reel, video, social_post, article, docs, skill, ui_reference, repo, document, page, unknown]
+      description: audio, note and snippet need migration 0008 (docs/16 sections 6-7).
+      enum: [reel, video, social_post, article, docs, skill, ui_reference, repo, document, page, unknown, audio, note, snippet]
     ItemStatus:
       type: string
       enum: [queued, processing, ready, failed]
@@ -1163,7 +1714,10 @@ components:
       enum: [full, partial, failed]
     ChunkKind:
       type: string
-      enum: [body, transcript, caption, ocr, doc_section, skill_section, metadata, visual]
+      description: >
+        `segment` = one timeline range joining speech, on-screen text, what is shown and sounds;
+        `summary` = the AI summary card as text (docs/16 section 8; migration 0008).
+      enum: [body, transcript, caption, ocr, doc_section, skill_section, metadata, visual, segment, summary]
     ImageRole:
       type: string
       enum: [original, frame, thumbnail]
@@ -1236,6 +1790,7 @@ components:
         content: { type: string }
         start_ms: { type: [integer, "null"] }
         end_ms: { type: [integer, "null"] }
+        speaker: { type: [string, "null"], description: 'Speaker label of a segment, e.g. "Speaker 1".' }
 
     ItemImage:
       type: object
@@ -1287,6 +1842,17 @@ components:
                 - $ref: "#/components/schemas/ItemCard"
                 - type: "null"
             error: { type: [string, "null"], description: User-safe last error message. }
+            source_meta:
+              type: object
+              additionalProperties: true
+              description: >
+                Reel / audio / text details (docs/16 section 2): creator, creator_handle, hashtags,
+                mentions, music {track, artist}, location, language, stats {views, likes, comments, read_at},
+                has_music, speakers, speaker_names, transcript_provider, video_provider, text_kind, links,
+                filename, raw_key. Empty object before migration 0008.
+            original_url: { type: [string, "null"], description: Signed link (15 min) to the kept original file (recording, upload, kept video). }
+            original_type: { type: [string, "null"], description: Content type of the original file. }
+            edited_at: { type: [string, "null"], format: date-time }
             chunks:
               type: array
               items: { $ref: "#/components/schemas/Chunk" }
@@ -1303,7 +1869,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [transcript, body, caption, doc_section, skill_section, ocr, visual, metadata, image]
+          enum: [transcript, body, caption, doc_section, skill_section, ocr, visual, metadata, segment, summary, image]
         snippet: { type: string }
         chunk_id: { type: [integer, "null"], format: int64 }
         image_id: { type: [string, "null"], format: uuid }
@@ -1327,12 +1893,23 @@ components:
 
     TeamSettings:
       type: object
-      required: [llm_provider, llm_model, frame_descriptions, updated_at]
+      required: [llm_provider, llm_model, frame_descriptions, audio_provider, video_provider, summaries, keep_video, updated_at]
       properties:
         llm_provider: { oneOf: [{ $ref: "#/components/schemas/LlmProviderId" }, { type: "null" }] }
         llm_model: { type: [string, "null"] }
         frame_descriptions: { type: boolean }
+        audio_provider: { type: string, enum: [auto, elevenlabs, local] }
+        video_provider: { type: string, enum: [auto, gemini, local, frames, off] }
+        summaries: { type: boolean }
+        keep_video: { type: boolean }
         updated_at: { type: [string, "null"], format: date-time, description: Null if never saved. }
+
+    NumberedSource:
+      type: object
+      required: [n, item]
+      properties:
+        n: { type: integer, minimum: 1 }
+        item: { $ref: "#/components/schemas/ItemSummary" }
 
     AskSource:
       type: object

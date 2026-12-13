@@ -45,6 +45,70 @@ impl Storage {
                 .to_string(),
         )
     }
+
+    /// Presigned PUT URL for an upload (only keys under `hypermind/`).
+    pub fn signed_put(&self, key: &str) -> Option<String> {
+        if !key.starts_with("hypermind/") {
+            return None;
+        }
+        Some(
+            self.bucket
+                .put_object(Some(&self.credentials), key)
+                .sign(LINK_TTL)
+                .to_string(),
+        )
+    }
+
+    /// Size of a stored object, or None if it does not exist.
+    pub async fn head_size(
+        &self,
+        http: &reqwest::Client,
+        key: &str,
+    ) -> Result<Option<u64>, String> {
+        let url = self
+            .bucket
+            .head_object(Some(&self.credentials), key)
+            .sign(Duration::from_secs(60));
+        let res = http
+            .head(url.as_str())
+            .send()
+            .await
+            .map_err(|e| format!("storage head: {e}"))?;
+        if res.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !res.status().is_success() {
+            return Err(format!("storage head answered {}", res.status()));
+        }
+        Ok(res
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok()))
+    }
+
+    /// Uploads bytes through the API (browsers cannot PUT to R2 without bucket CORS rules).
+    pub async fn put_bytes(
+        &self,
+        http: &reqwest::Client,
+        key: &str,
+        content_type: &str,
+        body: bytes::Bytes,
+    ) -> Result<(), String> {
+        let url = self.signed_put(key).ok_or("bad key")?;
+        let res = http
+            .put(url)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| format!("storage put: {e}"))?;
+        if res.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!("storage put answered {}", res.status()))
+        }
+    }
 }
 
 #[cfg(test)]

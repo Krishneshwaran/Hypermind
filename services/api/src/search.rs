@@ -24,7 +24,8 @@ use crate::{
 
 pub const CHUNKS: &str = "chunks_v1";
 pub const IMAGES: &str = "images_v1";
-const ITEM_TYPES: &[&str] = &[
+pub const ITEMS: &str = "items_v1";
+pub const ITEM_TYPES: &[&str] = &[
     "reel",
     "video",
     "social_post",
@@ -36,6 +37,9 @@ const ITEM_TYPES: &[&str] = &[
     "document",
     "page",
     "unknown",
+    "audio",
+    "note",
+    "snippet",
 ];
 const RRF_K: f64 = 60.0;
 /// SigLIP text-to-frame cosine, measured on team root 2026-12-03: frames that match the query
@@ -51,6 +55,9 @@ pub struct SearchParams {
     types: Option<String>,
     saved_by: Option<String>,
     since: Option<String>,
+    until: Option<String>,
+    creator: Option<String>,
+    hashtag: Option<String>,
     limit: Option<u64>,
 }
 
@@ -87,21 +94,44 @@ struct Hit {
 }
 
 /// Every Qdrant query goes through this filter, which always contains the team (12 section 2).
-fn team_filter(team: Uuid, types: &[String], saved_by: Option<&str>, since: Option<i64>) -> Filter {
+fn team_filter(team: Uuid, sq: &SearchQuery) -> Filter {
     let mut must = vec![Condition::matches("team_id", team.to_string())];
-    if !types.is_empty() {
-        must.push(Condition::matches("item_type", types.to_vec()));
+    if !sq.types.is_empty() {
+        must.push(Condition::matches("item_type", sq.types.to_vec()));
     }
-    if let Some(u) = saved_by {
+    if let Some(u) = &sq.saved_by {
         must.push(Condition::matches("saved_by", u.to_string()));
     }
-    if let Some(ts) = since {
+    if sq.since.is_some() || sq.until.is_some() {
         must.push(Condition::range(
             "created_ts",
             Range {
-                gte: Some(ts as f64),
+                gte: sq.since.map(|t| t as f64),
+                lt: sq.until.map(|t| t as f64),
                 ..Default::default()
             },
+        ));
+    }
+    // Reel / audio details copied to points by the worker (docs/16 section 8).
+    if let Some(c) = &sq.creator {
+        must.push(Condition::matches(
+            "creator",
+            c.trim_start_matches('@').to_lowercase(),
+        ));
+    }
+    if let Some(h) = &sq.hashtag {
+        must.push(Condition::matches(
+            "hashtags",
+            h.trim_start_matches('#').to_lowercase(),
+        ));
+    }
+    if !sq.item_ids.is_empty() {
+        must.push(Condition::matches(
+            "item_id",
+            sq.item_ids
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>(),
         ));
     }
     Filter::must(must)
@@ -217,6 +247,14 @@ pub async fn search(
         ),
         None => None,
     };
+    let until = match p.until.as_deref() {
+        Some(s) => Some(
+            DateTime::parse_from_rfc3339(s)
+                .map_err(|_| ApiError::invalid("until must be an ISO 8601 timestamp"))?
+                .timestamp(),
+        ),
+        None => None,
+    };
     let results = search_core(
         &st,
         ctx.team_id,
@@ -227,16 +265,21 @@ pub async fn search(
             types,
             saved_by: p.saved_by,
             since,
+            until,
+            creator: p.creator.filter(|c| !c.trim().is_empty()),
+            hashtag: p.hashtag.filter(|h| !h.trim().is_empty()),
             limit,
             min_similarity: None,
             keyword: true,
+            ..Default::default()
         },
     )
     .await?;
     Ok(Json(SearchResponse { results }))
 }
 
-/// Parameters of one search after validation (shared by REST and MCP).
+/// Parameters of one search after validation (shared by REST, Ask and MCP).
+#[derive(Default, Clone)]
 pub struct SearchQuery {
     pub q: String,
     pub text: bool,
@@ -244,6 +287,12 @@ pub struct SearchQuery {
     pub types: Vec<String>,
     pub saved_by: Option<String>,
     pub since: Option<i64>,
+    /// Saved before (unix seconds).
+    pub until: Option<i64>,
+    pub creator: Option<String>,
+    pub hashtag: Option<String>,
+    /// Only these items (Ask on a selection: compare, outputs).
+    pub item_ids: Vec<Uuid>,
     pub limit: u64,
     /// Minimum cosine similarity for the dense (meaning) prefetch. None = no minimum.
     pub min_similarity: Option<f32>,
@@ -257,7 +306,7 @@ pub async fn search_core(
     team: Uuid,
     sq: &SearchQuery,
 ) -> Result<Vec<SearchResult>, ApiError> {
-    let filter = team_filter(team, &sq.types, sq.saved_by.as_deref(), sq.since);
+    let filter = team_filter(team, sq);
     let (q, use_text, use_image, limit) = (sq.q.as_str(), sq.text, sq.image, sq.limit);
 
     let t0 = std::time::Instant::now();
@@ -450,9 +499,18 @@ mod tests {
 
     #[test]
     fn team_filter_always_has_team_condition() {
-        let f = team_filter(Uuid::nil(), &[], None, None);
+        let f = team_filter(Uuid::nil(), &SearchQuery::default());
         assert_eq!(f.must.len(), 1);
-        let f = team_filter(Uuid::nil(), &["docs".into()], Some("u"), Some(1));
-        assert_eq!(f.must.len(), 4);
+        let sq = SearchQuery {
+            types: vec!["docs".into()],
+            saved_by: Some("u".into()),
+            since: Some(1),
+            until: Some(2),
+            creator: Some("@DevGuy".into()),
+            hashtag: Some("#CSS".into()),
+            item_ids: vec![Uuid::nil()],
+            ..Default::default()
+        };
+        assert_eq!(team_filter(Uuid::nil(), &sq).must.len(), 7);
     }
 }

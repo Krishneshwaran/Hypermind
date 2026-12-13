@@ -1,8 +1,9 @@
-//! Team settings and LLM provider lists: `GET/PUT /v1/settings`, `GET /v1/llm/providers`,
-//! `GET /v1/llm/providers/{provider}/models` (api/openapi.yaml, decision D1).
+//! Team settings and AI provider lists: `GET/PUT /v1/settings`, `GET /v1/llm/providers`,
+//! `GET /v1/llm/providers/{provider}/models` (api/openapi.yaml, D1, docs/16 sections 4-5).
 //!
-//! Provider keys stay in the worker's environment; this module only stores which provider and
-//! model the team chose, and whether reel frames get vision descriptions.
+//! Provider keys stay in the worker's environment; this module only stores the team's choices.
+//! Audio / video provider, summaries and keep-video need migration 0008; before it they read as
+//! defaults and cannot be changed.
 
 use axum::{
     Json,
@@ -16,26 +17,58 @@ use crate::{
     AppState,
     auth::TeamCtx,
     error::ApiError,
-    worker::{LLM_PROVIDERS, LlmModel, LlmProvider},
+    schema,
+    worker::{Capabilities, LLM_PROVIDERS, LlmModel},
 };
 
-#[derive(Serialize, sqlx::FromRow, Debug, PartialEq, Default)]
+pub const AUDIO_PROVIDERS: &[&str] = &["auto", "elevenlabs", "local"];
+pub const VIDEO_PROVIDERS: &[&str] = &["auto", "gemini", "local", "frames", "off"];
+
+#[derive(Serialize, sqlx::FromRow, Debug, PartialEq)]
 pub struct TeamSettings {
     pub llm_provider: Option<String>,
     pub llm_model: Option<String>,
     pub frame_descriptions: bool,
+    pub audio_provider: String,
+    pub video_provider: String,
+    pub summaries: bool,
+    pub keep_video: bool,
     pub updated_at: Option<DateTime<Utc>>,
 }
 
+impl Default for TeamSettings {
+    fn default() -> Self {
+        Self {
+            llm_provider: None,
+            llm_model: None,
+            frame_descriptions: false,
+            audio_provider: "auto".into(),
+            video_provider: "auto".into(),
+            summaries: true,
+            keep_video: false,
+            updated_at: None,
+        }
+    }
+}
+
+const SELECT_8: &str =
+    "SELECT llm_provider, llm_model, frame_descriptions, audio_provider, video_provider,
+        summaries, keep_video, updated_at FROM team_settings WHERE team_id = $1";
+const SELECT_7: &str =
+    "SELECT llm_provider, llm_model, frame_descriptions, 'auto'::text AS audio_provider,
+        'auto'::text AS video_provider, true AS summaries, false AS keep_video, updated_at
+        FROM team_settings WHERE team_id = $1";
+
 /// Settings for one team (defaults if never saved). Always filtered by team.
 pub async fn load(st: &AppState, team: Uuid) -> Result<TeamSettings, ApiError> {
-    let row: Option<TeamSettings> = sqlx::query_as(
-        "SELECT llm_provider, llm_model, frame_descriptions, updated_at
-           FROM team_settings WHERE team_id = $1",
-    )
-    .bind(team)
-    .fetch_optional(&st.db)
-    .await?;
+    let level = schema::level(st).await?;
+    if level < 7 {
+        return Ok(TeamSettings::default());
+    }
+    let row: Option<TeamSettings> = sqlx::query_as(if level >= 8 { SELECT_8 } else { SELECT_7 })
+        .bind(team)
+        .fetch_optional(&st.db)
+        .await?;
     Ok(row.unwrap_or_default())
 }
 
@@ -52,6 +85,10 @@ pub struct PutSettings {
     llm_provider: Option<String>,
     llm_model: Option<String>,
     frame_descriptions: bool,
+    audio_provider: Option<String>,
+    video_provider: Option<String>,
+    summaries: Option<bool>,
+    keep_video: Option<bool>,
 }
 
 /// Same rule as the worker and the database CHECK: letters, digits and `._:/@-`, 1-200 chars.
@@ -62,6 +99,16 @@ pub fn valid_model(m: &str) -> bool {
 }
 
 fn validate(body: &PutSettings) -> Result<(Option<&str>, Option<&str>), ApiError> {
+    if let Some(a) = &body.audio_provider
+        && !AUDIO_PROVIDERS.contains(&a.as_str())
+    {
+        return Err(ApiError::invalid("unknown audio_provider"));
+    }
+    if let Some(v) = &body.video_provider
+        && !VIDEO_PROVIDERS.contains(&v.as_str())
+    {
+        return Err(ApiError::invalid("unknown video_provider"));
+    }
     let provider = body.llm_provider.as_deref();
     let model = body.llm_model.as_deref().map(str::trim);
     match (provider, model) {
@@ -86,19 +133,24 @@ fn validate(body: &PutSettings) -> Result<(Option<&str>, Option<&str>), ApiError
     }
 }
 
-pub async fn put_settings(
-    State(st): State<AppState>,
-    ctx: TeamCtx,
-    Json(body): Json<PutSettings>,
-) -> Result<Json<TeamSettings>, ApiError> {
-    let (provider, model) = validate(&body)?;
+pub async fn is_owner(st: &AppState, ctx: &TeamCtx) -> Result<bool, ApiError> {
     let role: Option<(String,)> =
         sqlx::query_as("SELECT role FROM members WHERE team_id = $1 AND user_id = $2")
             .bind(ctx.team_id)
             .bind(&ctx.user_id)
             .fetch_optional(&st.db)
             .await?;
-    if role.map(|r| r.0).as_deref() != Some("owner") {
+    Ok(role.map(|r| r.0).as_deref() == Some("owner"))
+}
+
+pub async fn put_settings(
+    State(st): State<AppState>,
+    ctx: TeamCtx,
+    Json(body): Json<PutSettings>,
+) -> Result<Json<TeamSettings>, ApiError> {
+    let (provider, model) = validate(&body)?;
+    schema::require(&st, 7).await?;
+    if !is_owner(&st, &ctx).await? {
         return Err(ApiError::owner_only());
     }
     if let Some(p) = provider {
@@ -109,36 +161,52 @@ pub async fn put_settings(
             ));
         }
     }
-    let saved: TeamSettings = sqlx::query_as(
+    let level = schema::level(&st).await?;
+    let extended = body.audio_provider.is_some()
+        || body.video_provider.is_some()
+        || body.summaries.is_some()
+        || body.keep_video.is_some();
+    if extended && level < 8 {
+        return Err(ApiError::needs_migration());
+    }
+    sqlx::query(
         "INSERT INTO team_settings (team_id, llm_provider, llm_model, frame_descriptions, updated_by, updated_at)
          VALUES ($1, $2, $3, $4, $5, now())
          ON CONFLICT (team_id) DO UPDATE SET llm_provider = EXCLUDED.llm_provider,
              llm_model = EXCLUDED.llm_model, frame_descriptions = EXCLUDED.frame_descriptions,
-             updated_by = EXCLUDED.updated_by, updated_at = now()
-         RETURNING llm_provider, llm_model, frame_descriptions, updated_at",
+             updated_by = EXCLUDED.updated_by, updated_at = now()",
     )
     .bind(ctx.team_id)
     .bind(provider)
     .bind(model)
     .bind(body.frame_descriptions)
     .bind(&ctx.user_id)
-    .fetch_one(&st.db)
+    .execute(&st.db)
     .await?;
-    Ok(Json(saved))
+    if level >= 8 {
+        sqlx::query(
+            "UPDATE team_settings SET audio_provider = COALESCE($2, audio_provider),
+                    video_provider = COALESCE($3, video_provider), summaries = COALESCE($4, summaries),
+                    keep_video = COALESCE($5, keep_video)
+              WHERE team_id = $1",
+        )
+        .bind(ctx.team_id)
+        .bind(&body.audio_provider)
+        .bind(&body.video_provider)
+        .bind(body.summaries)
+        .bind(body.keep_video)
+        .execute(&st.db)
+        .await?;
+    }
+    Ok(Json(load(&st, ctx.team_id).await?))
 }
 
-#[derive(Serialize)]
-pub struct Providers {
-    providers: Vec<LlmProvider>,
-}
-
+/// Providers with `configured`, plus audio and video engines (docs/16 sections 4-5).
 pub async fn list_providers(
     State(st): State<AppState>,
     _ctx: TeamCtx,
-) -> Result<Json<Providers>, ApiError> {
-    Ok(Json(Providers {
-        providers: st.worker.llm_providers().await?,
-    }))
+) -> Result<Json<Capabilities>, ApiError> {
+    Ok(Json(st.worker.capabilities().await?))
 }
 
 #[derive(Serialize)]
@@ -168,6 +236,10 @@ mod tests {
             llm_provider: p.map(Into::into),
             llm_model: m.map(Into::into),
             frame_descriptions: f,
+            audio_provider: None,
+            video_provider: None,
+            summaries: None,
+            keep_video: None,
         }
     }
 
@@ -179,6 +251,16 @@ mod tests {
         assert!(validate(&body(Some("cohere"), Some("x"), false)).is_err());
         assert!(validate(&body(Some("ollama"), Some("llama3.2:latest"), true)).is_ok());
         assert!(validate(&body(Some("gemini"), Some("../x?y"), false)).is_err());
+    }
+
+    #[test]
+    fn validates_engines() {
+        let mut b = body(None, None, false);
+        b.audio_provider = Some("local".into());
+        b.video_provider = Some("frames".into());
+        assert!(validate(&b).is_ok());
+        b.video_provider = Some("vlc".into());
+        assert!(validate(&b).is_err());
     }
 
     #[test]

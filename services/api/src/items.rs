@@ -24,8 +24,13 @@ const ITEM_TYPES: &[&str] = &[
     "document",
     "page",
     "unknown",
+    "audio",
+    "note",
+    "snippet",
 ];
-const MAX_TEXT: usize = 20_000;
+/// Types added by migration 0008.
+pub const NEW_TYPES: &[&str] = &["audio", "note", "snippet"];
+const MAX_TEXT: usize = 100_000;
 const MAX_NOTE: usize = 2_000;
 const MAX_TAGS: usize = 20;
 
@@ -167,6 +172,12 @@ pub struct ItemEnvelope<T> {
     item: T,
 }
 
+impl<T> ItemEnvelope<T> {
+    pub fn new(item: T) -> Self {
+        Self { item }
+    }
+}
+
 pub async fn create_item(
     State(st): State<AppState>,
     ctx: TeamCtx,
@@ -196,14 +207,17 @@ pub async fn create_item_core(
             "exactly one of url, upload_id, text is required",
         ));
     }
-    if body.upload_id.is_some() {
-        return Err(ApiError::unsupported("uploads are not available yet"));
-    }
     if let Some(h) = &body.type_hint
         && !ITEM_TYPES.contains(&h.as_str())
     {
         return Err(ApiError::invalid("unknown type_hint"));
     }
+    let level = crate::schema::level(st).await?;
+    // Before migration 0008 the new types do not exist; the worker detects the kind instead.
+    let type_hint = body
+        .type_hint
+        .clone()
+        .filter(|h| level >= 8 || !NEW_TYPES.contains(&h.as_str()));
     if body.tags.len() > MAX_TAGS
         || body
             .tags
@@ -215,6 +229,36 @@ pub async fn create_item_core(
     let note = clean(body.note, MAX_NOTE, "note")?;
     let shared_text = clean(body.shared_text, MAX_TEXT, "shared_text")?;
     let text = clean(body.text, MAX_TEXT, "text")?;
+    // D37: refuse text that contains credentials (the worker also redacts, as a second line).
+    for t in [&text, &note, &shared_text].into_iter().flatten() {
+        match st.worker.text_check(t, type_hint.as_deref()).await {
+            Ok(chk) if !chk.secrets.is_empty() => {
+                return Err(ApiError::secret_detected(chk.secrets));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(error = ?e, "secret check unavailable; the worker redacts instead")
+            }
+        }
+    }
+    let upload = match body.upload_id {
+        Some(uid) => {
+            let row: Option<(String, bool)> = sqlx::query_as(
+                "SELECT filename, completed FROM uploads WHERE id = $1 AND team_id = $2 AND user_id = $3",
+            )
+            .bind(uid)
+            .bind(team)
+            .bind(user)
+            .fetch_optional(&st.db)
+            .await?;
+            match row {
+                None => return Err(ApiError::not_found()),
+                Some((_, false)) => return Err(ApiError::invalid("finish the upload first")),
+                Some((name, true)) => Some((uid, name)),
+            }
+        }
+        None => None,
+    };
 
     let (source_kind, url, norm, hash) = match &body.url {
         Some(u) => {
@@ -222,6 +266,7 @@ pub async fn create_item_core(
             let h = urls::hash(&n);
             ("url", Some(u.trim().to_string()), Some(n), Some(h))
         }
+        None if upload.is_some() => ("upload", None, None, None),
         None => {
             if text.is_none() {
                 return Err(ApiError::invalid("text must not be empty"));
@@ -259,8 +304,8 @@ pub async fn create_item_core(
         ok.ok_or_else(ApiError::not_found)?;
     }
     let inserted: Result<(Uuid,), sqlx::Error> = sqlx::query_as(
-        "INSERT INTO items (team_id, saved_by, source_kind, url, url_normalized, url_hash, shared_text, note, tags, type_hint)
-         VALUES ($1, $2, $3::source_kind, $4, $5, $6, $7, $8, $9, $10::item_type) RETURNING id",
+        "INSERT INTO items (team_id, saved_by, source_kind, url, url_normalized, url_hash, shared_text, note, tags, type_hint, upload_id, title)
+         VALUES ($1, $2, $3::source_kind, $4, $5, $6, $7, $8, $9, $10::item_type, $11, $12) RETURNING id",
     )
     .bind(team)
     .bind(user)
@@ -271,7 +316,9 @@ pub async fn create_item_core(
     .bind(&shared_text)
     .bind(&note)
     .bind(&body.tags)
-    .bind(&body.type_hint)
+    .bind(&type_hint)
+    .bind(upload.as_ref().map(|u| u.0))
+    .bind(upload.as_ref().map(|u| u.1.clone()))
     .fetch_one(&mut *tx)
     .await;
     let (id,) = match inserted {
@@ -321,6 +368,12 @@ pub struct ItemDetail {
     pub duration_ms: Option<i32>,
     pub card: Option<Value>,
     pub error: Option<String>,
+    /// Reel / audio details: creator, hashtags, music, stats, speakers, providers (docs/16).
+    pub source_meta: Value,
+    /// Signed link to the kept original (audio recording, upload, kept video); 15 minutes.
+    pub original_url: Option<String>,
+    pub original_type: Option<String>,
+    pub edited_at: Option<DateTime<Utc>>,
     pub chunks: Vec<ChunkOut>,
     pub images: Vec<Value>, // images are not produced yet
     pub collections: Vec<CollectionRef>,
@@ -334,6 +387,7 @@ pub struct ChunkOut {
     pub content: String,
     pub start_ms: Option<i32>,
     pub end_ms: Option<i32>,
+    pub speaker: Option<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -351,7 +405,20 @@ struct DetailRow {
     duration_ms: Option<i32>,
     card: Option<Value>,
     error: Option<String>,
+    source_meta: Option<Value>,
+    original_key: Option<String>,
+    edited_at: Option<DateTime<Utc>>,
+    content_type: Option<String>,
 }
+
+const DETAIL_8: &str =
+    "SELECT i.note, i.shared_text, i.author, i.published_at, i.duration_ms, i.card, i.error,
+        i.source_meta, i.original_key, i.edited_at, u.content_type
+   FROM items i LEFT JOIN uploads u ON u.id = i.upload_id AND u.team_id = i.team_id
+  WHERE i.id = $1 AND i.team_id = $2";
+const DETAIL_6: &str = "SELECT note, shared_text, author, published_at, duration_ms, card, error,
+        NULL::jsonb AS source_meta, NULL::text AS original_key, NULL::timestamptz AS edited_at, NULL::text AS content_type
+   FROM items WHERE id = $1 AND team_id = $2";
 
 pub async fn get_item(
     State(st): State<AppState>,
@@ -386,19 +453,22 @@ pub async fn retry_item(
 /// Full item with its chunks, for this team only (shared by REST and MCP `get_item`).
 pub async fn load_detail(st: &AppState, team: Uuid, id: Uuid) -> Result<ItemDetail, ApiError> {
     // Independent queries run concurrently: each is one network round trip to Neon.
-    let detail_q = sqlx::query_as::<_, DetailRow>(
-        "SELECT note, shared_text, author, published_at, duration_ms, card, error FROM items WHERE id = $1 AND team_id = $2",
-    )
-    .bind(id)
-    .bind(team)
-    .fetch_optional(&st.db);
-    let chunks_q = sqlx::query_as::<_, ChunkOut>(
-        "SELECT id, kind::text AS kind, heading, content, start_ms, end_ms FROM chunks
-          WHERE item_id = $1 AND team_id = $2 ORDER BY ord",
-    )
-    .bind(id)
-    .bind(team)
-    .fetch_all(&st.db);
+    let level = crate::schema::level(st).await?;
+    let detail_q = sqlx::query_as::<_, DetailRow>(if level >= 8 { DETAIL_8 } else { DETAIL_6 })
+        .bind(id)
+        .bind(team)
+        .fetch_optional(&st.db);
+    let chunks_sql = if level >= 8 {
+        "SELECT id, kind::text AS kind, heading, content, start_ms, end_ms, speaker FROM chunks
+          WHERE item_id = $1 AND team_id = $2 ORDER BY ord"
+    } else {
+        "SELECT id, kind::text AS kind, heading, content, start_ms, end_ms, NULL::text AS speaker FROM chunks
+          WHERE item_id = $1 AND team_id = $2 ORDER BY ord"
+    };
+    let chunks_q = sqlx::query_as::<_, ChunkOut>(chunks_sql)
+        .bind(id)
+        .bind(team)
+        .fetch_all(&st.db);
     let collections_q = sqlx::query_as::<_, CollectionRef>(
         "SELECT c.id, c.name FROM collection_items ci JOIN collections c ON c.id = ci.collection_id
           WHERE ci.item_id = $1 AND c.team_id = $2 ORDER BY c.name",
@@ -439,6 +509,18 @@ pub async fn load_detail(st: &AppState, team: Uuid, id: Uuid) -> Result<ItemDeta
         })
         .collect();
     let d = d.ok_or_else(ApiError::not_found)?;
+    let original_type = d.content_type.clone().or_else(|| {
+        d.original_key.as_deref().map(|k| {
+            match k.rsplit('.').next().unwrap_or("") {
+                "mp4" => "video/mp4",
+                "webm" => "audio/webm",
+                "m4a" => "audio/mp4",
+                "mp3" => "audio/mpeg",
+                _ => "application/octet-stream",
+            }
+            .to_string()
+        })
+    });
     Ok(ItemDetail {
         summary,
         note: d.note,
@@ -448,6 +530,13 @@ pub async fn load_detail(st: &AppState, team: Uuid, id: Uuid) -> Result<ItemDeta
         duration_ms: d.duration_ms,
         card: d.card,
         error: d.error,
+        source_meta: d.source_meta.unwrap_or_else(|| serde_json::json!({})),
+        original_url: d
+            .original_key
+            .as_deref()
+            .and_then(|k| st.storage.as_ref()?.signed_get(k)),
+        original_type,
+        edited_at: d.edited_at,
         chunks,
         images,
         collections,
@@ -461,6 +550,13 @@ pub struct ListParams {
     collection_id: Option<Uuid>,
     status: Option<String>,
     tag: Option<String>,
+    /// Saved at or after / before (ISO 8601), for the timeline view (docs/17 section 4.1).
+    since: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+    /// Creator handle or name (reels, docs/17 section 4.4). Needs migration 0008.
+    creator: Option<String>,
+    /// Hashtag without `#`. Needs migration 0008.
+    hashtag: Option<String>,
     limit: Option<i64>,
     cursor: Option<String>,
 }
@@ -508,6 +604,17 @@ pub async fn list_items(
         return Err(ApiError::invalid("unknown status"));
     }
     let cursor = p.cursor.as_deref().map(parse_cursor).transpose()?;
+    let meta_filter = p.creator.is_some() || p.hashtag.is_some();
+    if meta_filter {
+        crate::schema::require(&st, 8).await?;
+    }
+    // Only constant SQL is concatenated; every value is a bound parameter.
+    let meta_sql = if meta_filter {
+        " AND ($12::text IS NULL OR lower(i.source_meta->>'creator_handle') = lower($12) OR lower(i.source_meta->>'creator') = lower($12))
+          AND ($13::text IS NULL OR i.source_meta->'hashtags' ? lower($13))"
+    } else {
+        " AND ($12::text IS NULL OR true) AND ($13::text IS NULL OR true)"
+    };
     let rows: Vec<SummaryRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{SUMMARY_SELECT}
           WHERE i.team_id = $1
@@ -518,6 +625,8 @@ pub async fn list_items(
             AND ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM collection_items ci JOIN collections cc ON cc.id = ci.collection_id
                                               WHERE ci.item_id = i.id AND cc.id = $6 AND cc.team_id = $1))
             AND ($7::timestamptz IS NULL OR (i.created_at, i.id) < ($7, $8))
+            AND ($10::timestamptz IS NULL OR i.created_at >= $10)
+            AND ($11::timestamptz IS NULL OR i.created_at < $11){meta_sql}
           ORDER BY i.created_at DESC, i.id DESC
           LIMIT $9"
     )))
@@ -530,6 +639,10 @@ pub async fn list_items(
     .bind(cursor.map(|c| c.0))
     .bind(cursor.map(|c| c.1))
     .bind(limit + 1)
+    .bind(p.since)
+    .bind(p.until)
+    .bind(p.creator.as_deref().map(|c| c.trim_start_matches('@')))
+    .bind(p.hashtag.as_deref().map(|h| h.trim_start_matches('#')))
     .fetch_all(&st.db)
     .await?;
     let mut items: Vec<ItemSummary> = rows.into_iter().map(|r| r.into_summary(&st)).collect();

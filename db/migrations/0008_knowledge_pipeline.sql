@@ -87,3 +87,12 @@ CREATE TABLE review_cards (
   created_at     timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX review_cards_due_idx ON review_cards(team_id, user_id, due_at);
+
+-- Forward-to address (17 section 3.5, D39): mail to save+<token>@<domain> becomes an item.
+CREATE TABLE inbound_addresses (
+  token       text PRIMARY KEY CHECK (char_length(token) >= 24),
+  team_id     uuid NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  user_id     text NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (team_id, user_id)
+);

@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 argon2 = "0.5"
 axum = "0.8.9"
+bytes = "1.12.2"
 chrono = { version = "0.4.45", default-features = false, features = ["serde", "clock", "std"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 hex = "0.4.3"

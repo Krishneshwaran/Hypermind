@@ -397,6 +397,7 @@ impl HyperMindMcp {
                 limit,
                 min_similarity: Some(MIN_SIMILARITY),
                 keyword: !strict,
+                ..Default::default()
             },
         )
         .await
@@ -906,6 +907,7 @@ mod section_tests {
             content: content.into(),
             start_ms: None,
             end_ms: None,
+            speaker: None,
         }
     }
 

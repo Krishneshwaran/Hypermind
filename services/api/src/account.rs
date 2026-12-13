@@ -12,6 +12,8 @@ pub struct TeamWithRole {
     id: Uuid,
     name: String,
     role: String,
+    /// `team` or `personal` (docs/17 section 7.1).
+    kind: String,
 }
 
 #[derive(Serialize)]
@@ -22,13 +24,17 @@ pub struct Me {
 }
 
 pub async fn me(State(st): State<AppState>, user: AuthUser) -> Result<Json<Me>, ApiError> {
-    let teams: Vec<TeamWithRole> = sqlx::query_as(
-        "SELECT t.id, t.name, m.role FROM members m JOIN teams t ON t.id = m.team_id
-          WHERE m.user_id = $1 ORDER BY m.joined_at",
-    )
-    .bind(&user.user_id)
-    .fetch_all(&st.db)
-    .await?;
+    let sql = if crate::schema::level(&st).await? >= 8 {
+        "SELECT t.id, t.name, m.role, t.kind FROM members m JOIN teams t ON t.id = m.team_id
+          WHERE m.user_id = $1 ORDER BY (t.kind = 'personal') DESC, m.joined_at"
+    } else {
+        "SELECT t.id, t.name, m.role, 'team'::text AS kind FROM members m JOIN teams t ON t.id = m.team_id
+          WHERE m.user_id = $1 ORDER BY m.joined_at"
+    };
+    let teams: Vec<TeamWithRole> = sqlx::query_as(sql)
+        .bind(&user.user_id)
+        .fetch_all(&st.db)
+        .await?;
     let display_name: Option<(String,)> = sqlx::query_as(
         "SELECT display_name FROM members WHERE user_id = $1 ORDER BY joined_at LIMIT 1",
     )
@@ -93,6 +99,7 @@ pub async fn create_team(
                 id,
                 name: name.to_string(),
                 role: "owner".into(),
+                kind: "team".into(),
             },
         }),
     ))

@@ -16,6 +16,10 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
     /// The user-safe message (never internals).
     pub fn message(&self) -> &str {
         &self.message
@@ -52,6 +56,9 @@ impl ApiError {
             "not a member of this team",
         )
     }
+    pub fn forbidden_msg(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, "forbidden", message)
+    }
     pub fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", "not found in this team")
     }
@@ -84,6 +91,29 @@ impl ApiError {
     /// `message` must be user-safe (the worker builds it without upstream details).
     pub fn llm_unavailable(message: impl Into<String>) -> Self {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "llm_unavailable", message)
+    }
+    pub fn needs_migration() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "needs_migration",
+            "this feature needs database migration 0008 (tools/migrate.ts)",
+        )
+    }
+    pub fn too_large(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", message)
+    }
+    /// Pasted text contains credentials (D37: saving is blocked). Lists the kinds, never values.
+    pub fn secret_detected(kinds: Vec<String>) -> Self {
+        let mut e = Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "secret_detected",
+            format!(
+                "this text looks like it contains a secret ({}); remove it before saving",
+                kinds.join(", ")
+            ),
+        );
+        e.details = json!({ "kinds": kinds });
+        e
     }
     /// Logs the real cause; the client only sees a generic message (04 section 1).
     pub fn internal(cause: impl std::fmt::Display) -> Self {
