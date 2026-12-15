@@ -28,7 +28,7 @@ impl FromRequestParts<AppState> for AuthUser {
             crate::sessions::bearer(&parts.headers).ok_or_else(ApiError::unauthenticated)?;
         // Email/password sessions (ADR 0009).
         if token.starts_with(crate::sessions::SESSION_PREFIX) {
-            return match crate::sessions::session_user(&state.db, token).await? {
+            return match crate::sessions::session_user(state, token).await? {
                 Some(user_id) => Ok(AuthUser { user_id }),
                 None => Err(ApiError::unauthenticated()),
             };
@@ -121,6 +121,16 @@ impl MemberCache {
             }
             None => false,
         }
+    }
+
+    /// Forgets one membership at once (a removed member must not keep access for the rest of the cache time).
+    pub fn remove(&self, team: Uuid, user: &str) {
+        self.inner.lock().expect("member cache lock").remove(&(team, user.to_string()));
+    }
+
+    /// Forgets every membership of a user (their account was deleted).
+    pub fn remove_user(&self, user: &str) {
+        self.inner.lock().expect("member cache lock").retain(|(_, u), _| u != user);
     }
 
     pub fn insert(&self, team: Uuid, user: &str) {

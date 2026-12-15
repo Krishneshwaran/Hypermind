@@ -431,13 +431,17 @@ pub async fn opened(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if schema::level(&st).await? >= 8 {
-        sqlx::query(
+        let r = sqlx::query(
             "UPDATE items SET first_opened_at = COALESCE(first_opened_at, now()) WHERE id = $1 AND team_id = $2",
         )
         .bind(id)
         .bind(ctx.team_id)
         .execute(&st.db)
         .await?;
+        // An id from another team (or none) must look the same as any other missing item.
+        if r.rows_affected() == 0 {
+            return Err(ApiError::not_found());
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }

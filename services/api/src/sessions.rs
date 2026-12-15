@@ -14,14 +14,12 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use chrono::{DateTime, Utc};
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{AppState, auth::AuthUser, error::ApiError, tokens};
 
 pub const SESSION_PREFIX: &str = "hs_";
-const SESSION_DAYS: i64 = 30;
 const MAX_FAILED_PER_WINDOW: u32 = 10; // per email, per 15 minutes
 const WINDOW: Duration = Duration::from_secs(15 * 60);
 
@@ -47,7 +45,7 @@ impl LoginLimiter {
         }
         e.1 += 1;
     }
-    fn clear(&self, key: &str) {
+    pub fn clear(&self, key: &str) {
         self.failures
             .lock()
             .expect("login limiter lock")
@@ -55,16 +53,7 @@ impl LoginLimiter {
     }
 }
 
-fn new_session_token() -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut rng = rand::rng();
-    let body: String = (0..43)
-        .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
-        .collect();
-    format!("{SESSION_PREFIX}{body}")
-}
-
-fn verify(password: &str, phc: &str) -> bool {
+pub fn verify(password: &str, phc: &str) -> bool {
     PasswordHash::new(phc).is_ok_and(|h| {
         Argon2::default()
             .verify_password(password.as_bytes(), &h)
@@ -72,11 +61,20 @@ fn verify(password: &str, phc: &str) -> bool {
     })
 }
 
+/// Verifies a password on a blocking thread (argon2 is deliberately slow).
+pub async fn verify_blocking(password: String, phc: String) -> Result<bool, ApiError> {
+    tokio::task::spawn_blocking(move || verify(&password, &phc))
+        .await
+        .map_err(ApiError::internal)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoginRequest {
     email: String,
     password: String,
+    /// Six-digit code from the authenticator app, or a recovery code, when two-factor sign-in is on.
+    code: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -93,8 +91,15 @@ pub struct LoginUser {
     display_name: String,
 }
 
+impl LoginUser {
+    pub fn new(user_id: String, email: String, display_name: String) -> Self {
+        Self { user_id, email, display_name }
+    }
+}
+
 pub async fn login(
     State(st): State<AppState>,
+    crate::authflows::ClientIp(ip): crate::authflows::ClientIp,
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Result<Json<LoginResponse>, ApiError> {
@@ -106,7 +111,8 @@ pub async fn login(
     {
         return Err(ApiError::invalid("email and password are required"));
     }
-    if st.login_limits.blocked(&email) {
+    // Per account and per network: one attacker cannot lock everyone out, nor try one password on many accounts.
+    if st.login_limits.blocked(&email) || st.login_limits.blocked(&format!("ip:{ip}")) {
         return Err(ApiError::rate_limited(
             "too many failed sign-ins; try again in 15 minutes",
         ));
@@ -122,30 +128,45 @@ pub async fn login(
         row.as_ref().map_or(DUMMY_HASH.to_string(), |r| r.2.clone()),
         body.password,
     );
-    let ok = tokio::task::spawn_blocking(move || verify(&password, &phc))
-        .await
-        .map_err(ApiError::internal)?;
+    let ok = verify_blocking(password, phc).await?;
     let Some((id, stored_email, _, display_name)) = row.filter(|_| ok) else {
         st.login_limits.fail(&email);
+        st.login_limits.fail(&format!("ip:{ip}"));
         return Err(ApiError::unauthenticated_msg("wrong email or password"));
     };
+    let level = crate::schema::level(&st).await?;
+    if level >= 11 {
+        // The password was right; if two-factor is on, a code is also required.
+        let sf = crate::authflows::load_second_factor(&st, id).await?;
+        if sf.enabled {
+            let Some(code) = body.code.as_deref().filter(|c| !c.trim().is_empty()) else {
+                return Err(ApiError::coded(
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    "mfa_required",
+                    "enter the 6-digit code from your authenticator app",
+                ));
+            };
+            if !crate::authflows::check_second_factor(&st, id, &sf, code).await? {
+                st.login_limits.fail(&email);
+                st.login_limits.fail(&format!("ip:{ip}"));
+                return Err(ApiError::coded(
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    "invalid_code",
+                    "that code is not right or was already used",
+                ));
+            }
+        }
+    }
     st.login_limits.clear(&email);
 
-    let token = new_session_token();
-    let ua: Option<String> = headers
-        .get(axum::http::header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.chars().take(200).collect());
-    let (expires_at,): (DateTime<Utc>,) = sqlx::query_as(
-        "INSERT INTO sessions (user_id, token_hash, user_agent, expires_at)
-         VALUES ($1, $2, $3, now() + make_interval(days => $4)) RETURNING expires_at",
-    )
-    .bind(id)
-    .bind(tokens::hash(&token))
-    .bind(ua)
-    .bind(SESSION_DAYS as i32)
-    .fetch_one(&st.db)
-    .await?;
+    let (token, expires_at) = crate::authflows::issue_session(&st, id, &headers, &ip).await?;
+    if level >= 11 {
+        let _ = sqlx::query("UPDATE users SET last_login_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await;
+        crate::authflows::audit(&st, Some(id), None, "login", serde_json::json!({}), &ip).await;
+    }
     Ok(Json(LoginResponse {
         token,
         expires_at,
@@ -181,13 +202,31 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
         .and_then(|v| v.strip_prefix("Bearer "))
 }
 
-/// Resolves an `hs_` session token to a user id (not expired, not revoked).
-pub async fn session_user(db: &sqlx::PgPool, token: &str) -> Result<Option<String>, ApiError> {
+/// Resolves an `hs_` session token to a user id (not expired, not revoked). Notes when it was last used (at most
+/// once a minute per session) so the "your devices" list can show it.
+pub async fn session_user(st: &AppState, token: &str) -> Result<Option<String>, ApiError> {
+    let hash = tokens::hash(token);
+    if crate::schema::level(st).await? >= 11 {
+        let row: Option<(Uuid, bool)> = sqlx::query_as(
+            "SELECT user_id, (last_used_at IS NULL OR last_used_at < now() - interval '1 minute') FROM sessions
+              WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()",
+        )
+        .bind(&hash)
+        .fetch_optional(&st.db)
+        .await?;
+        if let Some((_, true)) = row {
+            let db = st.db.clone();
+            tokio::spawn(async move {
+                let _ = sqlx::query("UPDATE sessions SET last_used_at = now() WHERE token_hash = $1").bind(hash).execute(&db).await;
+            });
+        }
+        return Ok(row.map(|r| r.0.to_string()));
+    }
     let row: Option<(Uuid,)> = sqlx::query_as(
         "SELECT user_id FROM sessions WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()",
     )
-    .bind(tokens::hash(token))
-    .fetch_optional(db)
+    .bind(hash)
+    .fetch_optional(&st.db)
     .await?;
     Ok(row.map(|r| r.0.to_string()))
 }
@@ -226,9 +265,4 @@ mod tests {
         assert!(!l.blocked("a@b.c"));
     }
 
-    #[test]
-    fn session_tokens_have_prefix() {
-        let t = new_session_token();
-        assert!(t.starts_with(SESSION_PREFIX) && t.len() == 46);
-    }
 }

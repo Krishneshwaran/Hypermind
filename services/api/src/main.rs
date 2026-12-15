@@ -3,12 +3,14 @@
 mod account;
 mod ask;
 mod auth;
+mod authflows;
 mod error;
 mod events;
 mod items;
 mod items_edit;
 mod library;
 mod map;
+mod mailer;
 mod mcp;
 mod recall;
 mod schema;
@@ -16,7 +18,9 @@ mod search;
 mod sessions;
 mod settings;
 mod storage;
+mod team_admin;
 mod timeline;
+mod totp;
 mod tokens;
 mod uploads;
 mod urls;
@@ -50,6 +54,7 @@ pub struct AppState {
     pub login_limits: Arc<sessions::LoginLimiter>,
     pub ask_limits: Arc<ask::AskLimiter>,
     pub storage: Option<storage::Storage>,
+    pub auth: Arc<authflows::AuthRuntime>,
 }
 
 /// Builds the HTTP router. Kept separate from `main` so tests can call it directly.
@@ -81,8 +86,25 @@ pub fn app(state: AppState) -> Router {
         .route("/readyz", get(readyz))
         .route("/v1/auth/login", post(sessions::login))
         .route("/v1/auth/logout", post(sessions::logout))
-        .route("/v1/me", get(account::me))
+        .route("/v1/auth/signup", post(authflows::signup))
+        .route("/v1/auth/verify-email", post(authflows::verify_email))
+        .route("/v1/auth/resend-verification", post(authflows::resend_verification))
+        .route("/v1/auth/forgot-password", post(authflows::forgot_password))
+        .route("/v1/auth/reset-password", post(authflows::reset_password))
+        .route("/v1/auth/change-password", post(authflows::change_password))
+        .route("/v1/auth/sessions", get(authflows::list_sessions))
+        .route("/v1/auth/sessions/{id}", axum::routing::delete(authflows::revoke_session))
+        .route("/v1/auth/logout-all", post(authflows::logout_all))
+        .route("/v1/auth/mfa", get(authflows::mfa_status))
+        .route("/v1/auth/mfa/setup", post(authflows::mfa_setup))
+        .route("/v1/auth/mfa/enable", post(authflows::mfa_enable))
+        .route("/v1/auth/mfa/disable", post(authflows::mfa_disable))
+        .route("/v1/me", get(account::me).delete(authflows::delete_account))
         .route("/v1/teams", post(account::create_team))
+        .route("/v1/teams/{team}/invites", post(team_admin::create_invite))
+        .route("/v1/teams/{team}/members", get(team_admin::list_members))
+        .route("/v1/teams/{team}/members/{member}", axum::routing::delete(team_admin::remove_member).patch(team_admin::set_role))
+        .route("/v1/invites/{code}/accept", post(team_admin::accept_invite))
         .route("/v1/events", get(events::stream_events))
         .route("/v1/items", post(items::create_item).get(items::list_items))
         .route(
@@ -313,12 +335,13 @@ async fn main() {
         login_limits: Arc::default(),
         ask_limits: Arc::default(),
         storage: storage::Storage::from_env(),
+        auth: Arc::new(authflows::AuthRuntime::from_env()),
     };
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind HYPERMIND_API_ADDR");
     tracing::info!(%addr, "hypermind-api listening");
-    axum::serve(listener, app(state))
+    axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
@@ -380,6 +403,7 @@ mod tests {
             mcp_limits: Arc::default(),
             login_limits: Arc::default(),
             ask_limits: Arc::default(),
+            auth: Arc::default(),
             storage: None,
         }
     }

@@ -50,7 +50,7 @@ paths:
       description: >
         Returns a session token (`hs_...`, 30 days) to send as `Authorization: Bearer <token>`.
         Wrong email and wrong password return the same 401. After 10 failed attempts for one
-        email within 15 minutes the API answers 429 for that email.
+        email (or 10 from one network) within 15 minutes the API answers 429.
       security: []
       requestBody:
         required: true
@@ -63,6 +63,7 @@ paths:
               properties:
                 email: { type: string, format: email }
                 password: { type: string }
+                code: { type: string, description: "Six-digit code from the authenticator app, or a recovery code, when two-factor sign-in is on. Without it the answer is 401 `mfa_required`." }
       responses:
         "200":
           description: Signed in
@@ -94,6 +95,26 @@ paths:
         "204": { description: Signed out }
         "401": { $ref: "#/components/responses/Unauthenticated" }
   /v1/me:
+    delete:
+      tags: [account]
+      operationId: deleteAccount
+      summary: Delete the account and everything in the person's private spaces
+      description: |
+        Needs the password and `confirm: "delete my account"`. Erases the private spaces' items, passages, frames,
+        vectors and stored files, then the account. Refused (409 `owns_shared_team`) while the person owns a team
+        that other people use. Items saved into shared teams stay with those teams.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, confirm]
+              properties: { password: { type: string }, confirm: { type: string, enum: ["delete my account"] } }
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { description: "`owns_shared_team`" }
     get:
       tags: [account]
       operationId: getMe
@@ -1715,6 +1736,291 @@ paths:
       responses:
         "200": { description: Ready }
         "503": { description: Not ready }
+
+  /v1/auth/signup:
+    post:
+      tags: [auth]
+      operationId: signup
+      summary: Create an account, a private "My mind" space and a session (needs migration 0011)
+      description: |
+        Password: 10-128 characters, not a well-known password, not the email or the name. The email address must be
+        verified later (`POST /v1/auth/verify-email`); unverified accounts can use the product. 8 sign-ups per hour
+        per network. A taken address answers 409 `email_taken`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, display_name]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 10, maxLength: 128 }
+                display_name: { type: string, minLength: 1, maxLength: 80 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expires_at, user, email_verified]
+                properties:
+                  token: { type: string, description: "Session token hs_..., shown once." }
+                  expires_at: { type: string, format: date-time }
+                  user: { type: object, properties: { user_id: { type: string }, email: { type: string }, display_name: { type: string } } }
+                  email_verified: { type: boolean }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "409": { description: "`email_taken`" }
+        "429": { description: Too many sign-ups from this network. }
+
+  /v1/auth/verify-email:
+    post:
+      tags: [auth]
+      operationId: verifyEmail
+      summary: Confirm an email address with the token from the email link
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [token], properties: { token: { type: string } } } } }
+      responses:
+        "204": { description: Verified }
+        "400": { description: "`invalid_token`: wrong, used or expired (48 hours). Ask for a new one." }
+
+  /v1/auth/resend-verification:
+    post:
+      tags: [auth]
+      operationId: resendVerification
+      summary: Send the verification email again (3 per hour)
+      responses:
+        "204": { description: Sent, or already verified }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "429": { description: Too many requests. }
+
+  /v1/auth/forgot-password:
+    post:
+      tags: [auth]
+      operationId: forgotPassword
+      summary: Email a password reset link
+      description: Always answers 202, whether or not the address has an account, so it cannot be used to look people up.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [email], properties: { email: { type: string, format: email } } } } }
+      responses:
+        "202": { description: Accepted }
+
+  /v1/auth/reset-password:
+    post:
+      tags: [auth]
+      operationId: resetPassword
+      summary: Set a new password with the token from the reset email (valid 1 hour, works once)
+      description: Signs the account out on every device.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, new_password]
+              properties: { token: { type: string }, new_password: { type: string } }
+      responses:
+        "204": { description: Password changed }
+        "400": { description: "`invalid_token` or a password that is too weak." }
+
+  /v1/auth/change-password:
+    post:
+      tags: [auth]
+      operationId: changePassword
+      summary: Change the password (needs the current one); signs out the other devices
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties: { current_password: { type: string }, new_password: { type: string } }
+      responses:
+        "204": { description: Changed }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /v1/auth/sessions:
+    get:
+      tags: [auth]
+      operationId: listSessions
+      summary: The devices that are signed in
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        created_at: { type: string, format: date-time }
+                        last_used_at: { type: [string, "null"], format: date-time }
+                        user_agent: { type: [string, "null"] }
+                        ip_prefix: { type: [string, "null"], description: "Network only, e.g. 203.0.113.0/24." }
+                        current: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /v1/auth/sessions/{id}:
+    delete:
+      tags: [auth]
+      operationId: revokeSession
+      summary: Sign one device out
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Signed out }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/auth/logout-all:
+    post:
+      tags: [auth]
+      operationId: logoutAll
+      summary: Sign out every device, this one included
+      responses:
+        "204": { description: Done }
+
+  /v1/auth/mfa:
+    get:
+      tags: [auth]
+      operationId: mfaStatus
+      summary: Whether two-factor sign-in is on, and how many recovery codes are left
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { enabled: { type: boolean }, recovery_codes_left: { type: integer } } }
+
+  /v1/auth/mfa/setup:
+    post:
+      tags: [auth]
+      operationId: mfaSetup
+      summary: Make a secret for an authenticator app (nothing changes at sign-in yet)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { secret: { type: string, description: Base32. }, otpauth_url: { type: string } } }
+        "409": { description: "`mfa_already_enabled`" }
+
+  /v1/auth/mfa/enable:
+    post:
+      tags: [auth]
+      operationId: mfaEnable
+      summary: Turn two-factor on with a code from the app; returns 10 recovery codes, once
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string } } } } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { recovery_codes: { type: array, items: { type: string } } } }
+        "400": { description: "`invalid_code`" }
+
+  /v1/auth/mfa/disable:
+    post:
+      tags: [auth]
+      operationId: mfaDisable
+      summary: Turn two-factor off (needs the password and a current or recovery code)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [password, code], properties: { password: { type: string }, code: { type: string } } }
+      responses:
+        "204": { description: Off }
+        "400": { description: "`invalid_code`" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /v1/teams/{team}/invites:
+    post:
+      tags: [teams]
+      operationId: createInvite
+      summary: Create a single-use invitation link valid for 7 days (owners only); optionally email it
+      parameters:
+        - { name: team, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, properties: { email: { type: string, format: email } } } } }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { type: object, properties: { code: { type: string }, url: { type: string }, expires_at: { type: string, format: date-time } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /v1/teams/{team}/members:
+    get:
+      tags: [teams]
+      operationId: listMembers
+      summary: Who is in the team (any member can ask)
+      parameters:
+        - { name: team, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  members:
+                    type: array
+                    items: { type: object, properties: { user_id: { type: string }, display_name: { type: string }, role: { type: string, enum: [owner, member] }, joined_at: { type: string, format: date-time }, you: { type: boolean } } }
+
+  /v1/teams/{team}/members/{member}:
+    delete:
+      tags: [teams]
+      operationId: removeMember
+      summary: Remove a member (owners), or leave (anyone). The last owner cannot leave.
+      parameters:
+        - { name: team, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: member, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Removed; access ends at once }
+        "409": { description: "`last_owner`" }
+    patch:
+      tags: [teams]
+      operationId: setMemberRole
+      summary: Make a member an owner or a member (owners only)
+      parameters:
+        - { name: team, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: member, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [role], properties: { role: { type: string, enum: [owner, member] } } } } }
+      responses:
+        "204": { description: Changed }
+        "409": { description: "`last_owner`" }
+
+  /v1/invites/{code}/accept:
+    post:
+      tags: [teams]
+      operationId: acceptInvite
+      summary: Join the team an invitation belongs to
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Joined
+          content: { application/json: { schema: { type: object, properties: { team: { $ref: "#/components/schemas/TeamWithRole" } } } } }
+        "400": { description: "`invalid_invite`: wrong, used or expired." }
+        "409": { description: "`already_member`" }
 
 components:
   securitySchemes:

@@ -21,6 +21,13 @@ pub struct Me {
     user_id: String,
     display_name: String,
     teams: Vec<TeamWithRole>,
+    /// Account details (absent for the development token and before migration 0011).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email_verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mfa_enabled: Option<bool>,
 }
 
 pub async fn me(State(st): State<AppState>, user: AuthUser) -> Result<Json<Me>, ApiError> {
@@ -41,7 +48,19 @@ pub async fn me(State(st): State<AppState>, user: AuthUser) -> Result<Json<Me>, 
     .bind(&user.user_id)
     .fetch_optional(&st.db)
     .await?;
+    let account: Option<(String, bool, bool)> = match Uuid::parse_str(&user.user_id) {
+        Ok(uid) if crate::schema::level(&st).await? >= 11 => {
+            sqlx::query_as("SELECT email, email_verified_at IS NOT NULL, mfa_enabled_at IS NOT NULL FROM users WHERE id = $1")
+                .bind(uid)
+                .fetch_optional(&st.db)
+                .await?
+        }
+        _ => None,
+    };
     Ok(Json(Me {
+        email: account.as_ref().map(|a| a.0.clone()),
+        email_verified: account.as_ref().map(|a| a.1),
+        mfa_enabled: account.as_ref().map(|a| a.2),
         display_name: display_name
             .map(|d| d.0)
             .unwrap_or_else(|| user.user_id.clone()),

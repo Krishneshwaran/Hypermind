@@ -25,6 +25,11 @@ impl ApiError {
         &self.message
     }
 
+    /// An error with a specific machine-readable code (for flows such as `mfa_required` or `email_taken`).
+    pub fn coded(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(status, code, message)
+    }
+
     fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
