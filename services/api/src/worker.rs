@@ -134,17 +134,54 @@ impl WorkerClient {
     }
 
     pub async fn llm_providers(&self) -> Result<Vec<LlmProvider>, LlmCallError> {
-        #[derive(Deserialize)]
-        struct R {
-            providers: Vec<LlmProvider>,
+        Ok(self.capabilities().await?.providers)
+    }
+
+    /// Providers plus audio / video engines the worker can use (docs/16 sections 4-5).
+    pub async fn capabilities(&self) -> Result<Capabilities, LlmCallError> {
+        self.llm_json(
+            self.http
+                .get(format!("{}/internal/llm/providers", self.base)),
+        )
+        .await
+    }
+
+    /// Secret kinds, detected text kind and links in a text (never the secret values).
+    pub async fn text_check(
+        &self,
+        text: &str,
+        type_hint: Option<&str>,
+    ) -> Result<TextCheck, LlmCallError> {
+        self.llm_json(
+            self.http
+                .post(format!("{}/internal/text/check", self.base))
+                .json(&serde_json::json!({ "text": text, "type_hint": type_hint })),
+        )
+        .await
+    }
+
+    /// Deletes Qdrant points and stored files of forgotten items (the API key is read-only).
+    pub async fn forget(
+        &self,
+        team: uuid::Uuid,
+        items: &[uuid::Uuid],
+        keys: &[String],
+    ) -> Result<(), LlmCallError> {
+        for batch in items.chunks(1000) {
+            let _: serde_json::Value = self
+                .llm_json(
+                    self.http
+                        .post(format!("{}/internal/forget", self.base))
+                        .timeout(std::time::Duration::from_secs(50))
+                        .json(&serde_json::json!({ "team_id": team, "item_ids": batch, "storage_keys": keys })),
+                )
+                .await?;
         }
-        let r: R = self
-            .llm_json(
-                self.http
-                    .get(format!("{}/internal/llm/providers", self.base)),
-            )
-            .await?;
-        Ok(r.providers)
+        Ok(())
+    }
+
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
     }
 
     pub async fn llm_models(&self, provider: &str) -> Result<Vec<LlmModel>, LlmCallError> {
@@ -193,6 +230,34 @@ pub struct LlmProvider {
 pub struct LlmModel {
     pub id: String,
     pub label: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Engines {
+    #[serde(default)]
+    pub elevenlabs: bool,
+    #[serde(default)]
+    pub gemini: bool,
+    #[serde(default)]
+    pub local: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Capabilities {
+    pub providers: Vec<LlmProvider>,
+    #[serde(default)]
+    pub audio: Engines,
+    #[serde(default)]
+    pub video: Engines,
+}
+
+#[derive(Deserialize)]
+pub struct TextCheck {
+    pub secrets: Vec<String>,
+    #[allow(dead_code)]
+    pub kind: String,
+    #[allow(dead_code)]
+    pub links: Vec<String>,
 }
 
 #[derive(Serialize)]

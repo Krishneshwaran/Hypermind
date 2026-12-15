@@ -44,7 +44,8 @@ class Image:
 
     @classmethod
     def from_path(cls, path: Path) -> Image:
-        return cls(path.read_bytes(), "image/png" if path.suffix.lower() == ".png" else "image/jpeg")
+        mime = {".png": "image/png", ".webp": "image/webp"}.get(path.suffix.lower(), "image/jpeg")
+        return cls(path.read_bytes(), mime)
 
     def b64(self) -> str:
         return base64.b64encode(self.data).decode()
@@ -86,9 +87,9 @@ def _check(provider: str, model: str | None = None) -> None:
         raise LlmError(f"{PROVIDERS[provider]} is not set up on the server (set {var} in .env)", not_configured=True)
 
 
-def _send(client: httpx.Client, provider: str, method: str, url: str, **kw) -> dict:
+def _send(client: httpx.Client, provider: str, method: str, url: str, timeout: float = TIMEOUT_S, **kw) -> dict:
     try:
-        r = client.request(method, url, timeout=TIMEOUT_S, **kw)
+        r = client.request(method, url, timeout=timeout, **kw)
     except httpx.TimeoutException as e:
         raise LlmError(f"{PROVIDERS[provider]} did not answer in time") from e
     except httpx.HTTPError as e:

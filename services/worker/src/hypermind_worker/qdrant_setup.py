@@ -69,6 +69,33 @@ def ensure_collection(client: QdrantClient, spec: CollectionSpec) -> bool:
     return True
 
 
+# Filters added by the knowledge pipeline (docs/16 section 8, V36). Created on existing collections too.
+EXTRA_INDEXES: dict[str, models.PayloadSchemaType] = {
+    "creator": models.PayloadSchemaType.KEYWORD,
+    "hashtags": models.PayloadSchemaType.KEYWORD,
+    "language": models.PayloadSchemaType.KEYWORD,
+    "has_music": models.PayloadSchemaType.BOOL,
+    "published_ts": models.PayloadSchemaType.INTEGER,
+}
+
+
+def ensure_indexes(client: QdrantClient) -> list[str]:
+    """Adds missing payload indexes to existing collections. Returns what was created."""
+    created = []
+    for spec in COLLECTIONS:
+        if not client.collection_exists(spec.name):
+            continue
+        have = set(client.get_collection(spec.name).payload_schema)
+        wanted = dict(EXTRA_INDEXES)
+        if spec.name == "chunks_v1":
+            wanted["speaker"] = models.PayloadSchemaType.KEYWORD
+        for field, kind in wanted.items():
+            if field not in have:
+                client.create_payload_index(spec.name, field, kind, wait=True)
+                created.append(f"{spec.name}.{field}")
+    return created
+
+
 def record_in_neon(database_url: str) -> None:
     import psycopg
 
@@ -87,6 +114,7 @@ def main() -> None:
         created = ensure_collection(client, spec)
         info = client.get_collection(spec.name)
         print(f"{spec.name}: {'created' if created else 'exists'}; indexes={sorted(info.payload_schema)}")
+    print("new indexes:", ensure_indexes(client) or "none")
     record_in_neon(os.environ["DATABASE_URL"])
     print("vector_indexes recorded in Neon")
 

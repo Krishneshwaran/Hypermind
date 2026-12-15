@@ -16,6 +16,9 @@ statement is in [`problem-statement/`](problem-statement/).
 | 13 | [Team plan](13-team-plan.md) | 15-hour timeline, ownership, checkpoints |
 | 14 | [Demo script](14-demo-script.md) | The "without vs with HyperMind" demo |
 | 15 | [Open decisions](15-open-decisions.md) | Everything not yet decided or verified |
+| 16 | [Reel understanding plan](16-reel-understanding-plan.md) | Upgrade plan: capture everything in a reel, cloud + local audio and video models, audio items, timeline storage |
+| 17 | [Roadmap](17-roadmap.md) | "A mind of everything I see": capture, recall, resurfacing, using knowledge, privacy; priorities P1-P4 |
+| — | [Ideation (LaTeX)](ideation/ideation.tex) · [PDF](ideation/ideation.pdf) | Everything ideated 12-14 Dec 2026: Ask, map, reels, audio, video, text, roadmap, memory and connectors |
 
 Documents are numbered across both folders so that references such as "see 04 §3.7"
 stay unambiguous: 01–04 and 10–12 are in `architecture/`, the rest are here.

@@ -1,0 +1,286 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\usepackage{parskip}
+
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.6em}{}[\vspace{-0.4em}\rule{\linewidth}{0.4pt}]
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\setlist{itemsep=2pt,topsep=4pt}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\status}[1]{\textsf{\small[#1]}}
+
+\title{\textbf{HyperMind}\\[4pt]\large Ideation: from team memory to a mind of everything you see}
+\author{HyperMind team}
+\date{12--14 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+HyperMind started as shared team memory for AI coding tools: save a reel, a docs page or a skill
+file once, and AI tools look it up over MCP instead of guessing. Over three days of ideation the
+goal grew: \emph{a personal and team mind that keeps everything you see, read, hear and write, so you
+can revisit any day and find any piece of knowledge you ever consumed}. This document records what
+was decided, why, and what is built. Each idea is marked
+\status{built} (on branch \texttt{upgrade/knowledge-pipeline}),
+\status{planned} or \status{open}.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%-------------------------------------------------------------------
+\section{Starting point}
+
+HyperMind already had: mobile and web apps for saving links; a Python worker that extracts content
+(articles, docs, reels with yt-dlp and Whisper, OCR, GitHub); hybrid search in Qdrant (dense vectors
+plus BM25, fused with Reciprocal Rank Fusion); an MCP server with seven tools; and a 3D map of saved
+items. Two things were missing: \emph{answers} (search returned passages, nothing wrote an answer)
+and \emph{full understanding} of reels (5 fixed frames, separate passages for speech and screen text).
+
+%-------------------------------------------------------------------
+\section{Ask: answers from your own knowledge (RAG)}
+
+\begin{itemize}
+  \item \textbf{Every provider, chosen in the UI.} OpenAI (Responses API), Anthropic (Messages API),
+    Google Gemini and Ollama (local). The team owner picks provider and model in Settings; the model
+    list is read live from the provider. \status{built}
+  \item \textbf{Keys never leave the worker.} The browser never sees keys; the database stores only the
+    choice of provider and model. \status{built}
+  \item \textbf{Answers cite sources} as clickable \texttt{[n]}, linking to the item and the moment in a
+    reel. Saved content is quoted to the model as material, never as instructions. \status{built}
+  \item \textbf{Filters and output modes.} Date range, type, creator; modes \emph{answer, compare,
+    checklist, blog draft, slides, skill file}. \status{built}
+\end{itemize}
+
+%-------------------------------------------------------------------
+\section{Frontend review and the map}
+
+The web app was already React, Vite and TypeScript with a professional component style, so it was
+kept and extended rather than rewritten. The map was redesigned after studying Apple's Embedding
+Atlas and Nomic Atlas:
+
+\begin{itemize}
+  \item One full-height map with one linked side panel (groups, types, items, selected item).
+  \item Short two-word group labels in pills with counts; labels de-cluttered by group size.
+  \item \textbf{2D island view (default):} each group is a separate tinted island, so grouping is
+    obvious; inside an island, closeness still means similarity.
+  \item \textbf{3D view} kept as an option, with visible connections: a coloured tree inside each group,
+    dashed bridges to the nearest group, and the selected item's links in bold.
+\end{itemize}
+\status{built}
+
+%-------------------------------------------------------------------
+\section{Getting Instagram reels}
+
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+Approach & Finding \\
+\midrule
+yt-dlp without cookies & Works for many public reels (2 of 3 test reels). Default. \\
+yt-dlp with cookies & Reaches reels that need a login; use a dedicated account. Optional. \\
+Instagram Graph API & Own Professional account only; omits the video for reels with licensed music. \\
+oEmbed & Display only; may not be used to analyse content. \\
+File upload & Fully allowed path; built for audio, video and images. \\
+\bottomrule
+\end{tabularx}
+
+Automated downloading breaks Instagram's terms with or without cookies; publishing the code is
+normal (yt-dlp is public), running it is the operator's responsibility. A README notice and
+``no public hosted downloader'' are open items.
+
+%-------------------------------------------------------------------
+\section{Understanding a reel completely}
+
+\subsection{Capture everything once}
+Caption, hashtags, mentions, creator and handle, exact upload time, language, music, location,
+views/likes/comments, the real cover image; frames at every scene change (and at least every 2 s,
+deduplicated, at most 30); OCR of each frame; a raw JSON copy so the reel can be re-analysed without
+downloading again. \status{built}
+
+\subsection{Frames: image file and vector}
+A vector cannot be turned back into a picture, so each kept frame is stored three ways: a WebP image
+in object storage (to show and re-analyse), a SigLIP image vector in Qdrant (to search by look), and
+its text (OCR plus description) inside the timeline (the most precise search signal). \status{built}
+
+\subsection{Audio: cloud and local}
+Studied VoiceStudio (open-source ElevenLabs alternative). Its audio half is reusable as ideas:
+separate voice from music, word-level timing, speaker labels, published captions first, fall back
+when a model is missing. Its code is AGPL, so HyperMind (Apache-2.0) uses the underlying libraries
+directly instead.
+
+\begin{tabularx}{\linewidth}{@{}lYY@{}}
+\toprule
+ & Cloud & Local \\
+\midrule
+Engine & ElevenLabs Scribe (diarize) & Demucs $\rightarrow$ WhisperX $\rightarrow$ pyannote \\
+Gives & Words, speakers, sound events, language & Same, on your machine \\
+Trade-off & Paid, audio leaves the machine & Free, private, heavy on CPU \\
+\bottomrule
+\end{tabularx}
+Both write the same transcript format and fall back to each other. \status{built; local engines not installed}
+
+\subsection{Video: one look at the whole reel}
+Describing frames one by one misses motion and costs a call per frame. Instead the whole reel goes
+once to a video-native model (Gemini cloud; Qwen3-VL or SmolVLM2 local) that returns timestamped
+scenes. Providers without video input get key frames. Where the model's ``text on screen'' disagrees
+with OCR, OCR wins. \status{built}
+
+\subsection{Storage: the timeline}
+Each reel is cut into segments at scene changes (at most 10 s). One segment joins what was
+\emph{said} (with speaker), what was \emph{on screen}, what was \emph{shown} and the \emph{sounds}, so
+a question finds the exact moment: ``at 0:08 the creator adds the plugin''. Each item also gets a
+summary card (summary, key points, tools, steps, decisions). \status{built}
+
+%-------------------------------------------------------------------
+\section{Every input becomes knowledge}
+
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+Input & How \\
+\midrule
+Links & Articles, docs, repos, posts, reels, videos, podcasts and audio links. \\
+Audio & Record in the app, upload voice memos and meetings, audio links; transcript with speakers; player with clickable transcript; rename speakers. \\
+Text & Notes, pasted text, shared text, skill files, code snippets, \texttt{.txt}/\texttt{.md}/\texttt{.pdf}/\texttt{.docx}; split by structure; editable with history. \\
+Files & Screenshots and photos (OCR, description, image search), videos. \\
+Safety & Text containing API keys or passwords is refused; a second check redacts. \\
+\bottomrule
+\end{tabularx}
+\status{built}
+
+%-------------------------------------------------------------------
+\section{A mind of everything you see (roadmap)}
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.2\linewidth}>{\raggedright\arraybackslash}p{0.5\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}@{}}
+\toprule
+Goal & Feature & Status \\
+\midrule
+\endhead
+Capture & Browser extension (page, selection, link, image) & built \\
+ & Bookmark import (browser, Pocket, Raindrop, Reddit, X) & built \\
+ & Save by email (forward-to address) & built, needs mail provider \\
+ & Screenshot inbox, photo capture on phones & planned (mobile later) \\
+Remember like a brain & Timeline calendar, day list & built \\
+ & Fuzzy recall (``the reel with a red hoodie explaining Docker'') & built \\
+ & Related items, people and creator pages & built \\
+ & AI topic pages with sources & built \\
+Bring it back & Daily and weekly recaps & built \\
+ & On this day, never opened, rediscover & built \\
+ & Spaced review (SM-2 flashcards) & built \\
+ & Reminders while coding (MCP) & planned \\
+Use it & Ask filters, compare, checklist, draft, slides, skill & built \\
+ & Voice ask & planned \\
+Trust and control & Private ``My mind'' space, copy to a team & built \\
+ & Forget a period, export everything & built \\
+ & Local-only mode & built (engines optional) \\
+\bottomrule
+\end{longtable}
+
+%-------------------------------------------------------------------
+\section{Memory and connectors (two passes)}
+
+\subsection{Connect what you already own}
+\begin{tabularx}{\linewidth}{@{}lYY@{}}
+\toprule
+Source & Way in & Catch \\
+\midrule
+Gmail, Drive & Official APIs, chosen labels and folders & Google security review before public release \\
+Calendar & Calendar API & Anchors each day \\
+YouTube, Chrome, Search history & Data Portability API, or Google Takeout upload & API approval and country availability \\
+Google Photos & Picker API (user chooses) & No full-library access since March 2025 \\
+Keep, Maps timeline & Takeout / phone export & No live API \\
+Instagram, WhatsApp, X, Reddit & ``Download your data'' files & Manual export \\
+Notion, Slack, GitHub, Kindle, Spotify & Official APIs or exports & One connector each \\
+\bottomrule
+\end{tabularx}
+Connected data goes into the private space by default; disconnecting deletes it. \status{planned}
+
+\subsection{Process once, send little}
+Sending raw text to the AI wastes tokens and the model forgets details in long answers. Knowledge is
+digested at save time, in layers:
+\begin{enumerate}
+  \item \textbf{Raw}: files, full transcripts, originals. Never sent to the AI.
+  \item \textbf{Passages}: timeline segments and sections with vectors. \status{built}
+  \item \textbf{Facts and entities}: short claims with people, tools, places, dates, the time they were
+    true and their source passage. \status{planned}
+  \item \textbf{Day pages}: one page per day, built nightly from facts and the calendar. \status{planned}
+  \item \textbf{Topic and person pages}: living summaries citing facts. \status{built, to be improved}
+\end{enumerate}
+A question is answered by a \emph{planner}: work out what it needs (date, person, topic, exact quote),
+read pages first, then facts, then passages only when a quote is needed; deduplicate and keep a fixed
+budget (about 4{,}000 tokens instead of 36{,}000); summarise long periods month by month, then combine.
+
+\subsection{Second pass: what the first plan missed}
+\begin{itemize}
+  \item \textbf{Noise filter before AI}: group browsing into sessions, drop logins and repeats; free.
+  \item \textbf{Importance score}: saved on purpose $>$ noted $>$ revisited $>$ seen once; low scores skip AI.
+  \item \textbf{One item, many sources}: merge the same article from email, history and a save.
+  \item \textbf{Facts expire}: keep ``true as of'' and mark replaced facts.
+  \item \textbf{Measure quality}: 50 real questions with known answers; show tokens and sources per answer.
+  \item \textbf{More inputs}: Kindle highlights, Spotify, podcasts, meeting transcripts, a nightly voice journal.
+  \item \textbf{Revisit}: day replay hour by hour, compare two periods, ``why did I save this?''.
+  \item \textbf{Privacy}: sensitive categories off by default, retention per source, an audit log of
+    what the AI was sent, encrypted connector tokens, local-only option.
+\end{itemize}
+
+\subsection{Build order}
+\begin{enumerate}
+  \item Noise filter, sessions, importance score, cross-source duplicates.
+  \item Facts with time and source; retrieval planner with a token budget; evaluation set.
+  \item Day pages, Day view and replay, nightly voice journal.
+  \item Connector framework with Takeout import and Google Calendar.
+  \item Gmail and Drive (chosen labels and folders), Kindle, Spotify.
+  \item Privacy controls.
+  \item Context packs over MCP; period comparison.
+\end{enumerate}
+
+%-------------------------------------------------------------------
+\section{Decisions taken}
+
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+Topic & Decision \\
+\midrule
+LLM providers & All four supported; team picks in Settings; keys only in the worker. \\
+Frontend & Keep React + Vite + TypeScript; add pages. \\
+Map & 2D islands by default; 3D with connection lines as an option. \\
+Reel access & No cookies by default; optional dedicated-account cookies. \\
+Audio and video & Cloud and local both supported, same output; \texttt{auto} picks cloud when keys exist. \\
+Videos & Deleted after processing unless ``keep video'' is on. \\
+Scene detection & PyAV frame difference plus perceptual hash; no OpenCV. \\
+Segments & Scene-based, at most 10 s (video); speaker turns, at most 60 s (audio). \\
+Secrets & Block saving; redact as a second line. \\
+Personal space & A private team of one; sharing copies the item. \\
+Review & SM-2 schedule. \\
+VoiceStudio & Use its libraries, not its AGPL code. \\
+\bottomrule
+\end{tabularx}
+
+%-------------------------------------------------------------------
+\section{Status and next steps}
+
+Built on branch \texttt{upgrade/knowledge-pipeline} (worker 128 tests, API 40 tests, web build clean).
+To turn it on: apply migrations 0007 and 0008, add one LLM key and \texttt{GEMINI\_API\_KEY}, and
+optionally install the local audio and video engines. Next: write
+\path{docs/18-memory-and-connectors.md} and build the memory layer in the order above.
+
+Detailed plans:
+\begin{itemize}
+  \item \path{docs/16-reel-understanding-plan.md}
+  \item \path{docs/17-roadmap.md}
+  \item open items: \path{docs/15-open-decisions.md}
+\end{itemize}
+
+\end{document}

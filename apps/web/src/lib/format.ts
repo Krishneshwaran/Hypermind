@@ -11,6 +11,9 @@ export const TYPE_LABEL: Record<ItemType, string> = {
   ui_reference: 'UI reference',
   repo: 'Repo',
   document: 'Document',
+  audio: 'Audio',
+  note: 'Note',
+  snippet: 'Snippet',
   unknown: 'Link',
 }
 

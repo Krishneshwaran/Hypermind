@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Save to HyperMind</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="popup">
+  <header><span class="logo">H</span><div><b>Save to HyperMind</b><small id="space"></small></div></header>
+  <main>
+    <p id="title" class="title"></p>
+    <label>Your note<input id="note" placeholder="Why it matters" maxlength="2000" /></label>
+    <label>Tags<input id="tags" placeholder="nextjs, landing" /></label>
+    <label class="row"><input id="selection" type="checkbox" /> Save the selected text instead</label>
+    <button id="save" class="primary">Save page</button>
+    <p id="status" role="status"></p>
+  </main>
+  <footer><a href="#" id="options">Options</a><a href="#" id="open">Open HyperMind</a></footer>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

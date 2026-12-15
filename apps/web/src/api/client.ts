@@ -37,7 +37,7 @@ export async function api<T>(path: string, init: RequestInit & { team?: boolean 
   if (token) headers.set('Authorization', `Bearer ${token}`)
   const team = session.team()
   if (init.team !== false && team) headers.set('X-Team-Id', team)
-  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  if (init.body && !headers.has('Content-Type') && typeof init.body === 'string') headers.set('Content-Type', 'application/json')
   const res = await fetch(path, { ...init, headers })
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as ApiErrorBody | null
@@ -49,7 +49,8 @@ export async function api<T>(path: string, init: RequestInit & { team?: boolean 
 export function errorMessage(e: unknown, fallback = 'Something went wrong.'): string {
   if (e instanceof ApiError) {
     if (e.status === 401) return 'Your session is not valid. Sign in again.'
-    if (e.status === 403) return 'You are not a member of this team.'
+    if (e.code === 'needs_migration') return 'This feature needs the latest database update (migration 0008). Ask the team owner to apply it.'
+    if (e.status === 403) return e.code === 'forbidden' && e.message !== 'not a member of this team' ? e.message : 'You are not a member of this team.'
     return e.message
   }
   return e instanceof Error ? e.message : fallback

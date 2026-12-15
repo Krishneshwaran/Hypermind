@@ -15,6 +15,8 @@ Teams lose useful knowledge in chats and bookmarks: a reel that explains a patte
   - Instagram posts, GitHub repositories and OCR on images.
 - **Hybrid search.** Dense vectors plus BM25 in Qdrant, merged with reciprocal-rank fusion, with image search over SigLIP 2 embeddings. Every query is scoped to the caller's team.
 - **Ask (RAG answers).** Ask a question in the web app; HyperMind searches the team's items and the chosen model answers from them with numbered sources. OpenAI, Anthropic, Google Gemini and Ollama are supported; the team owner picks the provider and model in Settings, and can turn on AI descriptions of reel frames.
+- **Full reel understanding** (branch `upgrade/knowledge-pipeline`, [docs/16](docs/16-reel-understanding-plan.md)). Scene frames, on-screen text, speech with speakers (ElevenLabs or local WhisperX), whole-video understanding (Gemini or a local model), all joined into a searchable timeline with a summary card. Audio recordings, notes, snippets and documents are saved the same way.
+- **A mind of everything you see** ([docs/17](docs/17-roadmap.md)). Private "My mind" space, timeline by day, people pages, AI topic pages and recaps, resurfacing, spaced review, Ask output modes, export, forget, bookmark import and a browser extension ([`apps/extension`](apps/extension/README.md)).
 - **MCP server for AI agents.** Seven tools: `ground`, `find_skill`, `find_docs`, `find_references`, `search`, `get_item` and `save`, served over Streamable HTTP with per-developer tokens.
 - **Live updates.** Server-sent events tell the apps when an item becomes ready.
 - **Knowledge map.** Saved items are laid out as a map of related topics.

@@ -1,0 +1,42 @@
+//! Which migrations the database has, so the API runs before and after 0007 / 0008 are applied.
+//! Checked once per process (a restart picks up a newly applied migration).
+
+use std::sync::atomic::{AtomicI32, Ordering};
+
+use crate::{AppState, error::ApiError};
+
+static LEVEL: AtomicI32 = AtomicI32::new(0);
+
+/// 6 = base schema, 7 = `team_settings`, 8 = knowledge pipeline (0008).
+pub async fn level(st: &AppState) -> Result<i32, ApiError> {
+    let cached = LEVEL.load(Ordering::Relaxed);
+    if cached != 0 {
+        return Ok(cached);
+    }
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT table_name || '.' || column_name FROM information_schema.columns
+          WHERE table_schema = 'public' AND ((table_name = 'items' AND column_name = 'source_meta')
+             OR (table_name = 'team_settings' AND column_name IN ('team_id', 'audio_provider')))",
+    )
+    .fetch_all(&st.db)
+    .await?;
+    let has = |k: &str| rows.iter().any(|r| r.0 == k);
+    let lv = if has("items.source_meta") && has("team_settings.audio_provider") {
+        8
+    } else if has("team_settings.team_id") {
+        7
+    } else {
+        6
+    };
+    LEVEL.store(lv, Ordering::Relaxed);
+    Ok(lv)
+}
+
+/// 409-style error for features that need migration 0008.
+pub async fn require(st: &AppState, min: i32) -> Result<(), ApiError> {
+    if level(st).await? >= min {
+        Ok(())
+    } else {
+        Err(ApiError::needs_migration())
+    }
+}

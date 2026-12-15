@@ -1,7 +1,8 @@
-import { Check, KeyRound, Loader2, RefreshCw } from 'lucide-react'
+import { Check, Download, KeyRound, Loader2, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import { useLlmModels, useLlmProviders, useSaveSettings, useSettings } from '@/api/hooks'
+import { session } from '@/api/client'
+import { useCapabilities, useForgetRange, useInbound, useLlmModels, useSaveSettings, useSettings } from '@/api/hooks'
 import type { LlmProviderId, TeamSettings } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -52,19 +53,115 @@ export function SettingsPage() {
           <CardDescription>Let Kiro or OpenCode read your team's memory before they write code.</CardDescription>
         </CardContent>
       </Card>
+      <EmailCard />
+      <DataCard />
     </div>
+  )
+}
+
+function EmailCard() {
+  const { team } = useSession()
+  const q = useInbound(team.id)
+  if (q.error || !q.data) return null
+  return (
+    <Card>
+      <CardHeader><CardTitle>Save by email</CardTitle></CardHeader>
+      <CardContent className="space-y-2">
+        {q.data.address ? (
+          <>
+            <CardDescription>Forward newsletters and emails here; each becomes a text item in {team.name}.</CardDescription>
+            <code className="block rounded-lg border bg-muted px-3 py-2 text-sm break-all">{q.data.address}</code>
+            {!q.data.configured && <p className="text-xs text-warning">The server still needs INBOUND_EMAIL_SECRET and a mail provider webhook.</p>}
+          </>
+        ) : (
+          <CardDescription>Set INBOUND_EMAIL_DOMAIN and INBOUND_EMAIL_SECRET on the server to get a forward-to address.</CardDescription>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function DataCard() {
+  const { team } = useSession()
+  const forget = useForgetRange()
+  const [since, setSince] = useState('')
+  const [until, setUntil] = useState('')
+  const [mine, setMine] = useState(true)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<unknown>(null)
+
+  async function download(format: 'json' | 'markdown') {
+    setBusy(format)
+    setError(null)
+    try {
+      const token = session.token()
+      const res = await fetch(`/v1/export?format=${format}`, {
+        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'X-Team-Id': team.id },
+      })
+      if (!res.ok) throw new Error(`Export failed (${res.status})`)
+      const blob = await res.blob()
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = `hypermind-${team.name.replace(/\W+/g, '-')}-${new Date().toISOString().slice(0, 10)}.${format === 'json' ? 'json' : 'md'}`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+    } catch (e) {
+      setError(e)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader><CardTitle>Your data</CardTitle></CardHeader>
+      <CardContent className="space-y-5">
+        <div className="space-y-2">
+          <CardDescription>Download everything in {team.name}: items, passages, summaries and links to frames (links work for 15 minutes).</CardDescription>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void download('markdown')}>
+              {busy === 'markdown' ? <Loader2 className="animate-spin" /> : <Download />} Markdown
+            </Button>
+            <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void download('json')}>
+              {busy === 'json' ? <Loader2 className="animate-spin" /> : <Download />} JSON
+            </Button>
+          </div>
+        </div>
+        <form className="space-y-2 border-t pt-4" onSubmit={e => {
+          e.preventDefault()
+          if (!window.confirm('Delete everything saved in this period, including frames, recordings and vectors? This cannot be undone.')) return
+          forget.mutate({ since: new Date(since).toISOString(), until: new Date(new Date(until).getTime() + 86_400_000).toISOString(), only_mine: mine })
+        }}>
+          <p className="text-sm font-medium">Forget a period</p>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="space-y-1 text-xs"><span className="text-muted-foreground">From</span><Input type="date" value={since} onChange={e => setSince(e.target.value)} className="h-9" /></label>
+            <label className="space-y-1 text-xs"><span className="text-muted-foreground">To</span><Input type="date" value={until} onChange={e => setUntil(e.target.value)} className="h-9" /></label>
+            {team.role === 'owner' && (
+              <label className="flex h-9 items-center gap-2 text-xs"><input type="checkbox" checked={!mine} onChange={e => setMine(!e.target.checked)} /> Everyone's items</label>
+            )}
+            <Button type="submit" variant="destructive" size="sm" disabled={!since || !until || since > until || forget.isPending}>
+              {forget.isPending ? <Loader2 className="animate-spin" /> : <Trash2 />} Forget
+            </Button>
+          </div>
+          {forget.data && <p className="text-xs text-success">Deleted {forget.data.deleted} items.</p>}
+          <ErrorNotice error={forget.error ?? error} />
+        </form>
+      </CardContent>
+    </Card>
   )
 }
 
 function SettingsForm({ initial }: { initial: TeamSettings }) {
   const { team } = useSession()
   const isOwner = team.role === 'owner'
-  const providers = useLlmProviders(team.id)
+  const caps = useCapabilities(team.id)
+  const providers = { ...caps, data: caps.data?.providers }
+  // Fields from migration 0008 only change when the server already has them (it returns them either way).
+  const extended = initial.audio_provider !== undefined
   const save = useSaveSettings(team.id)
-  const [draft, setDraft] = useState<Draft>({
-    llm_provider: initial.llm_provider,
-    llm_model: initial.llm_model,
-    frame_descriptions: initial.frame_descriptions,
+  const [draft, setDraft] = useState<Draft>(() => {
+    const { updated_at: _, ...rest } = initial
+    return rest
   })
   const [saved, setSaved] = useState(false)
   const models = useLlmModels(team.id, draft.llm_provider)
@@ -79,12 +176,17 @@ function SettingsForm({ initial }: { initial: TeamSettings }) {
   const dirty =
     draft.llm_provider !== initial.llm_provider ||
     (draft.llm_model ?? '') !== (initial.llm_model ?? '') ||
-    draft.frame_descriptions !== initial.frame_descriptions
+    draft.frame_descriptions !== initial.frame_descriptions ||
+    draft.audio_provider !== initial.audio_provider ||
+    draft.video_provider !== initial.video_provider ||
+    draft.summaries !== initial.summaries ||
+    draft.keep_video !== initial.keep_video
   const model = draft.llm_model?.trim() ?? ''
   const valid = draft.llm_provider === null || /^[A-Za-z0-9._:/@-]{1,200}$/.test(model)
 
   function pick(p: LlmProviderId | null) {
     setDraft(d => ({
+      ...d,
       llm_provider: p,
       llm_model: p === initial.llm_provider ? initial.llm_model : null,
       frame_descriptions: p ? d.frame_descriptions : false,
@@ -94,7 +196,7 @@ function SettingsForm({ initial }: { initial: TeamSettings }) {
   function submit(e: FormEvent) {
     e.preventDefault()
     save.mutate(
-      { ...draft, llm_model: draft.llm_provider ? model : null },
+      { ...draft, llm_model: draft.llm_provider ? model : null, ...(extended ? {} : { audio_provider: undefined, video_provider: undefined, summaries: undefined, keep_video: undefined }) },
       { onSuccess: () => setSaved(true) },
     )
   }
@@ -105,7 +207,7 @@ function SettingsForm({ initial }: { initial: TeamSettings }) {
         <CardHeader className="items-start">
           <div className="space-y-1.5">
             <CardTitle>AI model</CardTitle>
-            <CardDescription>Used for Ask answers and, if turned on below, for describing reel frames.</CardDescription>
+            <CardDescription>Used for Ask, summaries, topic pages and recaps, and for video understanding with key frames.</CardDescription>
           </div>
           {!isOwner && <Badge variant="secondary">Only the team owner can change this</Badge>}
         </CardHeader>
@@ -210,31 +312,51 @@ function SettingsForm({ initial }: { initial: TeamSettings }) {
       <Card>
         <CardHeader className="items-start">
           <div className="space-y-1.5">
-            <CardTitle>Reels and videos</CardTitle>
+            <CardTitle>Understanding reels, videos and recordings</CardTitle>
             <CardDescription>
-              Every reel already gets its caption, speech transcript and on-screen text. This adds what is shown on screen.
+              Every reel and video is split into scenes with on-screen text and image search. Choose who turns speech into text and who
+              watches the video. Both cloud and local engines give the same timeline.
             </CardDescription>
           </div>
         </CardHeader>
-        <CardContent>
-          <label className={cn('flex items-start gap-3', (!isOwner || !draft.llm_provider) ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
-            <Switch
-              checked={draft.frame_descriptions}
-              disabled={!isOwner || !draft.llm_provider}
-              onChange={v => setDraft(d => ({ ...d, frame_descriptions: v }))}
-            />
-            <span>
-              <span className="block text-sm font-medium">Describe video frames with AI</span>
-              <span className="block text-xs text-muted-foreground">
-                The model describes up to 5 frames per reel (people, objects, code or UI on screen). That is up to 5 extra calls per
-                reel. Applies to reels saved or retried after you turn it on.
-                {!draft.llm_provider && ' Choose a provider first.'}
-              </span>
-            </span>
-          </label>
+        <CardContent className="space-y-5">
+          <fieldset disabled={!isOwner || !extended} className="space-y-2">
+            <legend className="mb-2 text-sm font-medium">Speech to text</legend>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <Choice name="audio" checked={draft.audio_provider === 'auto'} onSelect={() => setDraft(d => ({ ...d, audio_provider: 'auto' }))}
+                title="Automatic" text="ElevenLabs when set up, else local" ready />
+              <Choice name="audio" checked={draft.audio_provider === 'elevenlabs'} onSelect={() => setDraft(d => ({ ...d, audio_provider: 'elevenlabs' }))}
+                title="ElevenLabs Scribe" text={caps.data?.audio.elevenlabs ? 'Cloud · speakers, sound events' : 'Set ELEVENLABS_API_KEY'} ready={!!caps.data?.audio.elevenlabs} />
+              <Choice name="audio" checked={draft.audio_provider === 'local'} onSelect={() => setDraft(d => ({ ...d, audio_provider: 'local' }))}
+                title="Local" text={caps.data?.audio.local ? 'WhisperX · Demucs · pyannote' : 'faster-whisper now; install WhisperX for speakers'} ready />
+            </div>
+          </fieldset>
+          <fieldset disabled={!isOwner || !extended} className="space-y-2">
+            <legend className="mb-2 text-sm font-medium">Video understanding</legend>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <Choice name="video" checked={draft.video_provider === 'auto'} onSelect={() => setDraft(d => ({ ...d, video_provider: 'auto' }))}
+                title="Automatic" text="Gemini when set up, else local, else key frames" ready />
+              <Choice name="video" checked={draft.video_provider === 'gemini'} onSelect={() => setDraft(d => ({ ...d, video_provider: 'gemini' }))}
+                title="Gemini" text={caps.data?.video.gemini ? 'Watches the whole video once' : 'Set GEMINI_API_KEY'} ready={!!caps.data?.video.gemini} />
+              <Choice name="video" checked={draft.video_provider === 'local'} onSelect={() => setDraft(d => ({ ...d, video_provider: 'local' }))}
+                title="Local model" text={caps.data?.video.local ? 'Qwen3-VL / SmolVLM2' : 'Set LOCAL_VIDEO_MODEL and install it'} ready={!!caps.data?.video.local} />
+              <Choice name="video" checked={draft.video_provider === 'frames'} onSelect={() => setDraft(d => ({ ...d, video_provider: 'frames' }))}
+                title="Key frames" text="Sends ~12 frames to the AI model above" ready={!!draft.llm_provider} />
+              <Choice name="video" checked={draft.video_provider === 'off'} onSelect={() => setDraft(d => ({ ...d, video_provider: 'off' }))}
+                title="Off" text="Scenes, on-screen text and speech only" ready />
+            </div>
+          </fieldset>
+          <div className="space-y-3">
+            <Toggle checked={draft.summaries} disabled={!isOwner || !extended} onChange={v => setDraft(d => ({ ...d, summaries: v }))}
+              title="Summaries and knowledge pages"
+              text="Summary card per item, topic pages per group, daily and weekly recaps, and review cards. Uses the AI model above." />
+            <Toggle checked={draft.keep_video} disabled={!isOwner || !extended} onChange={v => setDraft(d => ({ ...d, keep_video: v }))}
+              title="Keep video files"
+              text="Store each reel's video (3-10 MB) so it plays here and can be re-analysed later. Off: only frames are kept." />
+          </div>
+          {!extended && <p className="text-xs text-warning">These options need database migration 0008.</p>}
         </CardContent>
       </Card>
-
       {isOwner && (
         <div className="flex items-center justify-end gap-3">
           <ErrorNotice error={save.error} />
@@ -253,6 +375,35 @@ function SettingsForm({ initial }: { initial: TeamSettings }) {
 
 function ErrorText({ error }: { error: unknown }) {
   return <>{error instanceof Error ? error.message : 'unknown error'}</>
+}
+
+function Choice({ name, checked, onSelect, title, text, ready }: {
+  name: string; checked: boolean; onSelect: () => void; title: string; text: string; ready: boolean
+}) {
+  return (
+    <label className={cn('flex gap-2.5 rounded-lg border p-3 text-left transition-colors', ready ? 'cursor-pointer hover:bg-accent' : 'cursor-not-allowed opacity-60',
+      checked ? 'border-nav-ink bg-accent' : 'border-border')}>
+      <input type="radio" name={name} checked={checked} disabled={!ready} onChange={onSelect} className="mt-0.5 size-4 accent-[var(--nav-ink)]" />
+      <span className="min-w-0">
+        <span className="block text-sm font-medium">{title}</span>
+        <span className="block text-xs text-muted-foreground">{text}</span>
+      </span>
+    </label>
+  )
+}
+
+function Toggle({ checked, disabled, onChange, title, text }: {
+  checked: boolean; disabled: boolean; onChange: (v: boolean) => void; title: string; text: string
+}) {
+  return (
+    <label className={cn('flex items-start gap-3', disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
+      <Switch checked={checked} disabled={disabled} onChange={onChange} />
+      <span>
+        <span className="block text-sm font-medium">{title}</span>
+        <span className="block text-xs text-muted-foreground">{text}</span>
+      </span>
+    </label>
+  )
 }
 
 function Switch({ checked, disabled, onChange }: { checked: boolean; disabled?: boolean; onChange: (v: boolean) => void }) {

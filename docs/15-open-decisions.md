@@ -30,6 +30,28 @@ result and the date when resolved.
 | D21 | API details missing from `04-api-spec.md`, proposed in `api/openapi.yaml` (each marked [OPEN] there) | List/detail/similar/collections/`events/ticket` response bodies; where `existing_item_id` sits in the 409 body; `X-Team-Id` is not sent to `/v1/me`, `POST /v1/teams` and `POST /v1/invites/{code}/accept` (04 and 12 say every request) | Hour 0 | C | |
 | D22 | Qdrant Cloud cluster: region and account owner | Free cluster in a region near the API host (Neon is AWS us-east-2); owner keeps it active (free clusters are suspended after 1 week unused, deleted after 4 weeks) | Hour 0 | D | Cluster created 2026-12-03 in AWS **eu-central-1** (Neon is us-east-2, so API-to-Qdrant calls cross the Atlantic; check in V27). Owner not recorded. Key in use is a manage key; replace with read-only (API) and write (worker) keys |
 | D23 | Evaluate EmbeddingGemma 2 (text, image, video, audio in one 768-d space, Apache-2.0) as a later replacement | Only after V28; needs PyTorch + sentence-transformers in the worker | After demo | D | |
+| D24 | Reel plan (16): keep the 720p video after processing | Keep in R2 (~3-10 MB/reel; re-analysis, in-app player) / delete after processing | Phase 1 | Team | Decided 2026-12-14: delete by default; team setting `keep_video` keeps it. |
+| D25 | Reel plan (16): scene detection | PySceneDetect / PyAV frame-difference check | Phase 1 | D | Decided 2026-12-14: PyAV frame difference at 4 fps (threshold 0.18) + dHash dedupe, max 30 frames, at least one per 2 s. No OpenCV needed. |
+| D26 | Reel plan (16): where new reel details live | New `items` columns / one `items.source_meta` jsonb | Phase 1 | C | Decided 2026-12-14: one `items.source_meta` jsonb (migration 0008); filter fields copied to Qdrant payload. |
+| D27 | Reel plan (16): README notice on Instagram terms (downloading breaks them; no public hosted downloader) | Wording | Before open-sourcing | Team | |
+| D28 | Reel plan (16): segment length | Scene-based, max 10 s / fixed windows | Phase 3 | D | Decided 2026-12-14: scene-based, at most 10 s (video); speaker turn / pause, at most 60 s (audio). |
+| D29 | Reel plan (16): default audio provider when both exist | ElevenLabs Scribe / local (Demucs + WhisperX + pyannote) | Phase 2 | Team | Both will be supported (2026-12-13); default open. |
+| D30 | Reel plan (16): default video provider when both exist | Gemini whole-video / local Qwen3-VL or SmolVLM2 | Phase 4 | Team | Both will be supported (2026-12-13); default open. |
+| D31 | Reel plan (16): part length for long videos sent to the video model | — | Phase 4 | D | |
+| D32 | Reel plan (16): accepted audio file types and size limit for audio items | e.g. mp3, m4a, wav, ogg, opus; limit with D13 | Phase 5 | C | Decided 2026-12-14: audio/video up to 100 MB, other files 25 MB; types listed in api/openapi.yaml createUpload. |
+| D33 | Reel plan (16): consent wording on the audio Save screen | — | Phase 5 | Team | |
+| D34 | Reel plan (16): text document types to accept first | .txt / .md / .pdf / .docx | Phase 6 | C | Decided 2026-12-14: .txt, .md, .pdf (pypdf 6.21.4), .docx (python-docx 1.2.0). |
+| D35 | Reel plan (16): item types for text | New `note` / `snippet` types / reuse `page` | Phase 6 | C | Decided 2026-12-14: new types `note` and `snippet` (and `audio`), migration 0008; before it they are stored as `page`. |
+| D36 | Reel plan (16): edit history for notes | Keep old versions / latest only | Phase 6 | Team | Decided 2026-12-14: keep old versions (`item_edits`). |
+| D37 | Reel plan (16): secrets detected in pasted text | Block saving / warn and skip indexing the secret | Phase 6 | Team | Decided 2026-12-14: block saving (422 `secret_detected`); the worker also redacts as a second line. |
+| D38 | Roadmap (17): browser extension "remember pages I read" mode | Offer it (off by default) / do not offer; default never-recorded sites | R4 | Team | |
+| D39 | Roadmap (17): inbound email service for the forward-to address | — | R9 | C | |
+| D40 | Roadmap (17): spaced review algorithm | FSRS / SM-2 | R7 | D | Decided 2026-12-14: SM-2 (again/hard/good/easy). |
+| D41 | Roadmap (17): text-to-speech provider for voice ask | Cloud / local | R8 | Team | |
+| D42 | Roadmap (17): spaces data model | Item owned by a personal space, shared to teams; migrate existing team items | R1 | C | Decided 2026-12-14: a personal space is a team of one (`teams.kind = personal`); sharing copies the item into the other space, so every query stays filtered by one team_id. |
+| D43 | Roadmap (17): privacy rules for automatic capture | Pause switch, indicator, excluded apps and sites | R3 | Team | |
+| D44 | Roadmap (17): recap delivery | In-app only / also email | R5 | Team | |
+| D45 | Roadmap (17): bookmark sources to import first | Pocket, Raindrop, YouTube Watch Later, X, Reddit | R9 | Team | |
 
 ## 2. Facts to verify hands-on (from documentation or search, not yet tested)
 
@@ -63,6 +85,21 @@ result and the date when resolved.
 | V26 | Team filter isolation: a query with team A's filter never returns team B's points | Qdrant multitenancy docs | Two teams, same text, check results | Done 2026-12-03: two teams, identical text and vector; dense and hybrid queries with team A's filter returned only team A's point. Test points deleted. |
 | V27 | Search latency from the API host: `/internal/embed` + Qdrant query + Neon lookup < 800 ms | — | Measure p50/p95 on the demo host | Measured 2026-12-03 from the setup PC (not the demo host): `GET /v1/search` mode=all median 868 ms after parallelising Qdrant and Neon calls and caching membership (was 2,643 ms). Breakdown: embed 42 ms, Qdrant about 200 ms (cluster eu-central-1), Neon about 580 ms (us-east-2; one round trip is about 264 ms from this PC). Remaining time is network distance: host the API in or near the Neon and Qdrant regions, ideally the same region (D2, D22). |
 | V28 | Retrieval quality on our own content: granite-small-r2 vs bge-small, SigLIP 2 vs CLIP | Published numbers are vendor numbers (ADR 0008) | 30 real queries, count hits in top 5 | |
+| V29 | ElevenLabs Scribe: diarization option, word timings, music handling, current request shape | ElevenLabs API reference | One reel with two speakers and music | |
+| V30 | yt-dlp Instagram metadata actually returned: music track, location, stats, cover `thumbnail` | yt-dlp source | Print info for 5 saved reels | |
+| V31 | pyannote `speaker-diarization-3.1` access flow (HF token + licence click) and licence | VoiceStudio docs, Hugging Face | Install and run on one reel | |
+| V32 | Local audio stack (Demucs, WhisperX, pyannote) speed and disk on a CPU-only worker | Estimate ~1-2 min per 60 s reel, PyTorch ~2-3 GB | Time 5 reels | |
+| V33 | Licences at pinned versions: WhisperX (BSD-2), Demucs (MIT), pyannote.audio (MIT) | Memory / repo pages, not pinned | Read LICENSE at the pinned tags | |
+| V34 | ElevenLabs Scribe price per minute | — | Pricing page | |
+| V35 | WebP quality and size for 720 px frames (target 40-80 KB) | Estimate | Encode 30 frames | |
+| V36 | Qdrant payload indexes for new filters (`published_ts`, `creator`, `hashtags`, `has_music`, `language`) | Qdrant docs | Create and query | |
+| V37 | Gemini video input: frame sampling rate, token cost per second, inline limits for the chosen model | Gemini API "Video understanding" docs (inline < 100 MB, short clips; timestamps) | Send 3 saved reels | |
+| V38 | Qwen3-VL and SmolVLM2: hardware needs and speed on the worker host | Model cards, articles | Run one reel each | |
+| V39 | Which of OpenAI, Anthropic, Ollama accept video files directly (else send key frames) | Not checked | Read each API reference | |
+| V40 | Licence of the Qwen3-VL weights we would use | Not checked | Read the model card | |
+| V41 | Audio file sizes and formats from iOS / Android recorders and share sheets | Not checked | Record and share on both phones | |
+| V42 | Roadmap (17): automatic screenshot capture on iOS and Android, what each platform allows | Not checked | Prototype on both phones | |
+| V43 | Roadmap (17): export / API access for Pocket, Raindrop, YouTube Watch Later, X bookmarks, Reddit saved | Not checked | Read each platform's docs | |
 
 ## 3. Resolved
 

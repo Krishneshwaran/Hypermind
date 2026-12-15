@@ -34,19 +34,7 @@ const MAX_CHARS_PER_ITEM: usize = 6_000;
 const MAX_CONTEXT_CHARS: usize = 36_000;
 const MAX_ANSWER_TOKENS: u32 = 4_000;
 const ASKS_PER_MINUTE: u32 = 20;
-const ITEM_TYPES: &[&str] = &[
-    "reel",
-    "video",
-    "social_post",
-    "article",
-    "docs",
-    "skill",
-    "ui_reference",
-    "repo",
-    "document",
-    "page",
-    "unknown",
-];
+use crate::search::ITEM_TYPES;
 
 const SYSTEM: &str = "You answer questions for a software team using only the sources from the team's saved \
 items (reels, videos, articles, docs, notes, skill files) given in the message.
@@ -64,6 +52,40 @@ pub struct AskRequest {
     #[serde(default)]
     types: Vec<String>,
     limit: Option<u64>,
+    /// Saved at or after / before (ISO 8601): "using only reels from last month" (docs/17 6.1).
+    since: Option<chrono::DateTime<chrono::Utc>>,
+    until: Option<chrono::DateTime<chrono::Utc>>,
+    creator: Option<String>,
+    hashtag: Option<String>,
+    /// Use only these items (selection on the web: compare, outputs).
+    #[serde(default)]
+    item_ids: Vec<Uuid>,
+    /// answer (default) | compare | checklist | draft | slides | skill (docs/17 6.2-6.3).
+    mode: Option<String>,
+}
+
+pub const MODES: &[&str] = &["answer", "compare", "checklist", "draft", "slides", "skill"];
+
+/// Extra instruction per mode; the source rules in SYSTEM still apply.
+fn mode_instruction(mode: &str) -> &'static str {
+    match mode {
+        "compare" => {
+            "Task: compare what the sources say about the question. Show where they agree, where they differ (with [n] for each side), and which looks right and why. End with a short verdict."
+        }
+        "checklist" => {
+            "Task: turn the sources into a practical checklist in Markdown (- [ ] items), grouped under short headings, each item cited with [n]."
+        }
+        "draft" => {
+            "Task: write a blog-post draft from the sources: title, short intro, sections with headings, conclusion. Cite facts with [n]."
+        }
+        "slides" => {
+            "Task: write a slide outline: '## Slide N: title' then 3-5 bullets per slide, 6-10 slides, citing facts with [n]."
+        }
+        "skill" => {
+            "Task: write a skill file for AI coding tools in Markdown: '# <name>', a one-line purpose, then '## Rules' and '## Steps' with concrete instructions drawn only from the sources, cited with [n]."
+        }
+        _ => "",
+    }
 }
 
 #[derive(Serialize)]
@@ -203,6 +225,18 @@ pub async fn ask(
     if !(1..=10).contains(&limit) {
         return Err(ApiError::invalid("limit must be 1-10"));
     }
+    let mode = body.mode.clone().unwrap_or_else(|| "answer".into());
+    if !MODES.contains(&mode.as_str()) {
+        return Err(ApiError::invalid(
+            "mode must be answer, compare, checklist, draft, slides or skill",
+        ));
+    }
+    if body.item_ids.len() > 10 {
+        return Err(ApiError::invalid("at most 10 item_ids"));
+    }
+    if mode == "compare" && body.item_ids.len() == 1 {
+        return Err(ApiError::invalid("compare needs at least two items"));
+    }
     if !st.ask_limits.allow(ctx.team_id, &ctx.user_id) {
         return Err(ApiError::rate_limited("at most 20 questions per minute"));
     }
@@ -220,8 +254,16 @@ pub async fn ask(
             image: true,
             types: body.types,
             saved_by: None,
-            since: None,
-            limit,
+            since: body.since.map(|t| t.timestamp()),
+            until: body.until.map(|t| t.timestamp()),
+            creator: body.creator.filter(|c| !c.trim().is_empty()),
+            hashtag: body.hashtag.filter(|h| !h.trim().is_empty()),
+            limit: if body.item_ids.is_empty() {
+                limit
+            } else {
+                body.item_ids.len() as u64
+            },
+            item_ids: body.item_ids,
             min_similarity: None,
             keyword: true,
         },
@@ -246,6 +288,10 @@ pub async fn ask(
     .fetch_all(&st.db)
     .await?;
     let prompt = build_prompt(question, &results, &chunks);
+    let system = match mode_instruction(&mode) {
+        "" => SYSTEM.to_string(),
+        extra => format!("{SYSTEM}\n{extra}"),
+    };
 
     let t0 = Instant::now();
     let answer = st
@@ -253,7 +299,7 @@ pub async fn ask(
         .llm_generate(&GenerateRequest {
             provider: &provider,
             model: &model,
-            system: SYSTEM,
+            system: &system,
             prompt: &prompt,
             max_tokens: MAX_ANSWER_TOKENS,
         })

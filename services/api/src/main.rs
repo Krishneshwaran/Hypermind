@@ -6,13 +6,17 @@ mod auth;
 mod error;
 mod events;
 mod items;
+mod items_edit;
+mod library;
 mod map;
 mod mcp;
+mod schema;
 mod search;
 mod sessions;
 mod settings;
 mod storage;
 mod tokens;
+mod uploads;
 mod urls;
 mod worker;
 
@@ -79,8 +83,39 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/teams", post(account::create_team))
         .route("/v1/events", get(events::stream_events))
         .route("/v1/items", post(items::create_item).get(items::list_items))
-        .route("/v1/items/{id}", get(items::get_item))
+        .route(
+            "/v1/items/{id}",
+            get(items::get_item)
+                .patch(items_edit::update)
+                .delete(items_edit::delete),
+        )
         .route("/v1/items/{id}/retry", post(items::retry_item))
+        .route("/v1/items/{id}/edits", get(items_edit::edits))
+        .route("/v1/items/{id}/share", post(items_edit::share))
+        .route("/v1/items/{id}/opened", post(items_edit::opened))
+        .route("/v1/items/{id}/similar", get(items_edit::similar))
+        .route("/v1/uploads", post(uploads::create))
+        .route(
+            "/v1/uploads/{id}/content",
+            axum::routing::put(uploads::put_content).layer(axum::extract::DefaultBodyLimit::max(
+                uploads::MAX_MEDIA_BYTES as usize,
+            )),
+        )
+        .route("/v1/uploads/{id}/complete", post(uploads::complete))
+        .route("/v1/spaces/personal", post(library::personal_space))
+        .route("/v1/timeline", get(library::timeline))
+        .route("/v1/people", get(library::people))
+        .route("/v1/topics", get(library::topics))
+        .route("/v1/topics/{id}", get(library::topic))
+        .route("/v1/recaps", get(library::recaps))
+        .route("/v1/resurface", get(library::resurface))
+        .route("/v1/review", get(library::review_due))
+        .route("/v1/review/{id}", post(library::review_grade))
+        .route("/v1/export", get(library::export))
+        .route("/v1/forget", post(library::forget_range))
+        .route("/v1/import", post(library::import))
+        .route("/v1/inbound", get(library::inbound_address))
+        .route("/v1/inbound/email", post(library::inbound_email))
         .route("/v1/search", get(search::search))
         .route("/v1/ask", post(ask::ask))
         .route(
@@ -97,11 +132,56 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/tokens/{id}", axum::routing::delete(tokens::revoke))
         .with_state(state)
         .merge(mcp_routes)
+        // Browser extension (docs/17 section 3.1): only chrome-extension:// / moz-extension:// origins,
+        // and only extension IDs listed in HYPERMIND_EXTENSION_IDS when it is set. No cookies are used
+        // (bearer tokens), so credentials stay off.
+        .layer(extension_cors())
         // Nothing may hang forever: any request still running after 60 s gets 408.
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(60),
         ))
+}
+
+/// CORS for the browser extension only (the web app is same-origin through the Vite proxy).
+fn extension_cors() -> tower_http::cors::CorsLayer {
+    use axum::http::{HeaderName, HeaderValue, Method, header};
+    use tower_http::cors::{AllowOrigin, CorsLayer};
+    let ids: Vec<String> = std::env::var("HYPERMIND_EXTENSION_IDS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _| {
+            extension_origin_allowed(origin.to_str().unwrap_or(""), &ids)
+        }))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            HeaderName::from_static("x-team-id"),
+        ])
+        .max_age(Duration::from_secs(600))
+}
+
+fn extension_origin_allowed(origin: &str, ids: &[String]) -> bool {
+    let id = origin
+        .strip_prefix("chrome-extension://")
+        .or_else(|| origin.strip_prefix("moz-extension://"));
+    match id {
+        Some(id) if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => {
+            ids.is_empty() || ids.iter().any(|x| x == id)
+        }
+        _ => false,
+    }
 }
 
 /// `GET /healthz`: 200 `ok` while the process is up (04 section 3.10).
@@ -243,8 +323,20 @@ async fn main() {
 
 #[cfg(test)]
 mod network_tests {
-    use super::is_private_lan_ip;
+    use super::{extension_origin_allowed, is_private_lan_ip};
     use std::net::IpAddr;
+
+    #[test]
+    fn cors_only_for_extensions() {
+        assert!(extension_origin_allowed("chrome-extension://abcdefgh", &[]));
+        assert!(extension_origin_allowed("moz-extension://1b2c-3d", &[]));
+        assert!(!extension_origin_allowed("https://evil.example", &[]));
+        assert!(!extension_origin_allowed("chrome-extension://", &[]));
+        assert!(!extension_origin_allowed("chrome-extension://a/b", &[]));
+        let ids = vec!["abc".to_string()];
+        assert!(extension_origin_allowed("chrome-extension://abc", &ids));
+        assert!(!extension_origin_allowed("chrome-extension://xyz", &ids));
+    }
 
     #[test]
     fn private_lan_check_rejects_loopback_and_public_addresses() {
@@ -339,6 +431,23 @@ mod tests {
             ("PUT", "/v1/settings"),
             ("GET", "/v1/llm/providers"),
             ("GET", "/v1/llm/providers/openai/models"),
+            ("PATCH", "/v1/items/00000000-0000-0000-0000-000000000001"),
+            ("DELETE", "/v1/items/00000000-0000-0000-0000-000000000001"),
+            ("POST", "/v1/uploads"),
+            (
+                "PUT",
+                "/v1/uploads/00000000-0000-0000-0000-000000000001/content",
+            ),
+            ("POST", "/v1/spaces/personal"),
+            ("GET", "/v1/timeline"),
+            ("GET", "/v1/topics"),
+            ("GET", "/v1/recaps"),
+            ("GET", "/v1/resurface"),
+            ("GET", "/v1/review"),
+            ("GET", "/v1/export"),
+            ("POST", "/v1/forget"),
+            ("POST", "/v1/import"),
+            ("GET", "/v1/people"),
         ] {
             let req = Request::builder()
                 .method(method)
@@ -352,6 +461,15 @@ mod tests {
                 "{method} {path}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn inbound_email_needs_the_secret() {
+        let req = Request::post("/v1/inbound/email")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"to":"save+x@y","text":"hi"}"#))
+            .unwrap();
+        assert_eq!(call(req).await.0, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

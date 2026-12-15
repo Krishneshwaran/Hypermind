@@ -91,6 +91,11 @@ def classify_url(normalized: str) -> str | None:
         return "article"
     if path.lower().endswith(".pdf"):
         return "document"
+    # Audio links (docs/16 section 6): direct files and podcast / audio hosts yt-dlp can read.
+    if path.lower().endswith((".mp3", ".m4a", ".wav", ".ogg", ".opus", ".aac", ".flac")):
+        return "audio"
+    if host.endswith("soundcloud.com") and len(segs) >= 2 or host == "podcasts.apple.com" and "id" in path:
+        return "audio"
     if "/docs/" in path + "/" or host.startswith(("docs.", "developer.")) or host.endswith(".readthedocs.io"):
         return "docs"
     for entry in _docs_hosts():

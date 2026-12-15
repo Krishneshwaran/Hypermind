@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>HyperMind options</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="options">
+  <h1>HyperMind</h1>
+  <form id="login">
+    <label>API address<input id="apiBase" placeholder="http://127.0.0.1:8080" required /></label>
+    <label>Email<input id="email" type="email" autocomplete="username" required /></label>
+    <label>Password<input id="password" type="password" autocomplete="current-password" required /></label>
+    <button class="primary" type="submit">Sign in</button>
+  </form>
+  <section id="signed" hidden>
+    <p>Signed in. Saving into:</p>
+    <select id="team"></select>
+    <button id="logout" type="button">Sign out</button>
+  </section>
+  <p id="status" role="status"></p>
+  <p class="hint">The extension only talks to the address above. Your password is sent once to get a session token and is not stored.</p>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

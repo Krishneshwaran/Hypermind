@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, CircleDashed, FileText, Film, FolderGit2, Globe, Image, Loader2, MessageSquare, NotebookText, Sparkles, Video } from 'lucide-react'
+import { AlertTriangle, AudioLines, CheckCircle2, CircleDashed, Code2, FileText, Film, FolderGit2, Globe, Image, Loader2, MessageSquare, NotebookText, Sparkles, StickyNote, Video } from 'lucide-react'
 import type { ComponentType, ReactNode } from 'react'
 import { errorMessage } from '@/api/client'
 import type { ItemStatus, ItemType } from '@/api/types'
@@ -52,6 +52,9 @@ const TYPE_ICON: Record<ItemType, ComponentType<{ className?: string }>> = {
   ui_reference: Image,
   repo: FolderGit2,
   document: FileText,
+  audio: AudioLines,
+  note: StickyNote,
+  snippet: Code2,
   unknown: Globe,
 }
 

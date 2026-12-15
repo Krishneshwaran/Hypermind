@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { Link } from 'react-router-dom'
 import { ApiError, errorMessage } from '@/api/client'
 import { useAsk, useLlmProviders, useSettings } from '@/api/hooks'
-import type { AskResponse } from '@/api/types'
+import { ITEM_TYPES, type AskMode, type AskResponse, type ItemType } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -32,6 +32,7 @@ export function AskPage() {
   const ask = useAsk()
   const [turns, setTurns] = useState<Turn[]>([])
   const [draft, setDraft] = useState('')
+  const [filters, setFilters] = useState<AskFilters>({ mode: 'answer', types: [], range: 'all', creator: '' })
   const endRef = useRef<HTMLDivElement>(null)
   const nextId = useRef(1)
 
@@ -50,7 +51,13 @@ export function AskPage() {
     setTurns(t => [...t, { id, question: q }])
     setDraft('')
     ask.mutate(
-      { question: q },
+      {
+        question: q,
+        mode: filters.mode,
+        types: filters.types.length ? filters.types : undefined,
+        since: rangeSince(filters.range),
+        creator: filters.creator.trim() || undefined,
+      },
       {
         onSuccess: answer => setTurns(t => t.map(x => (x.id === id ? { ...x, answer } : x))),
         onError: error => setTurns(t => t.map(x => (x.id === id ? { ...x, error } : x))),
@@ -115,6 +122,7 @@ export function AskPage() {
         <div ref={endRef} />
       </div>
 
+      <AskFilterBar value={filters} onChange={setFilters} />
       <Composer value={draft} onChange={setDraft} onSubmit={() => send(draft)} disabled={!ready} pending={ask.isPending} />
     </div>
   )
@@ -218,7 +226,7 @@ function TurnView({ turn, onRetry }: { turn: Turn; onRetry: () => void }) {
               {turn.answer.sources.map(src => (
                 <li key={src.n} data-n={src.n}>
                   <Link
-                    to={`/items/${src.item.id}`}
+                    to={`/items/${src.item.id}${src.start_ms != null ? `#t=${Math.floor(src.start_ms / 1000)}` : ''}`}
                     onMouseEnter={() => setActive(src.n)}
                     className={cn(
                       'flex h-full gap-2.5 rounded-lg border p-2.5 no-underline transition-colors hover:bg-accent',
@@ -246,5 +254,44 @@ function TurnView({ turn, onRetry }: { turn: Turn; onRetry: () => void }) {
         )}
       </Card>
     </section>
+  )
+}
+
+type AskFilters = { mode: AskMode; types: ItemType[]; range: 'all' | 'week' | 'month' | 'year'; creator: string }
+
+const MODE_LABEL: Record<AskMode, string> = {
+  answer: 'Answer', compare: 'Compare', checklist: 'Checklist', draft: 'Blog draft', slides: 'Slides', skill: 'Skill file',
+}
+
+function rangeSince(r: AskFilters['range']): string | undefined {
+  const days = { week: 7, month: 31, year: 365, all: 0 }[r]
+  return days ? new Date(Date.now() - days * 86_400_000).toISOString() : undefined
+}
+
+/** Ask with filters and output modes (docs/17 sections 6.1-6.3). */
+function AskFilterBar({ value, onChange }: { value: AskFilters; onChange: (f: AskFilters) => void }) {
+  const set = (p: Partial<AskFilters>) => onChange({ ...value, ...p })
+  const sel = 'h-8 cursor-pointer rounded-lg border bg-card px-2 text-xs'
+  return (
+    <div className="flex flex-wrap items-center gap-2 pt-3 text-xs" aria-label="Ask options">
+      <select aria-label="Output" value={value.mode} onChange={e => set({ mode: e.target.value as AskMode })} className={sel}>
+        {(Object.keys(MODE_LABEL) as AskMode[]).map(m => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
+      </select>
+      <select aria-label="Saved" value={value.range} onChange={e => set({ range: e.target.value as AskFilters['range'] })} className={sel}>
+        <option value="all">Any time</option>
+        <option value="week">Last 7 days</option>
+        <option value="month">Last month</option>
+        <option value="year">Last year</option>
+      </select>
+      <select aria-label="Type" value={value.types[0] ?? ''} onChange={e => set({ types: e.target.value ? [e.target.value as ItemType] : [] })} className={sel}>
+        <option value="">All types</option>
+        {ITEM_TYPES.map(t => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
+      </select>
+      <input aria-label="Creator" value={value.creator} onChange={e => set({ creator: e.target.value })} placeholder="@creator"
+        className="h-8 w-32 rounded-lg border bg-card px-2 outline-none" />
+      {(value.mode !== 'answer' || value.types.length || value.range !== 'all' || value.creator) && (
+        <button type="button" onClick={() => onChange({ mode: 'answer', types: [], range: 'all', creator: '' })} className="cursor-pointer text-muted-foreground underline">Reset</button>
+      )}
+    </div>
   )
 }
