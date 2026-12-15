@@ -127,6 +127,7 @@ pub async fn create(
             limit_for(&ct) / 1024 / 1024
         )));
     }
+    crate::billing::check_storage(&st, ctx.team_id, b.size_bytes).await?;
     let name = b.filename.trim();
     if name.is_empty() || name.chars().count() > 255 {
         return Err(ApiError::invalid("filename must be 1-255 characters"));

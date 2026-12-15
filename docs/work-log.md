@@ -60,3 +60,36 @@ cleanly to an empty database; end to end locally: login, save text, worker proce
   `tools/eval/recall_eval.py` (top-1/top-5/MRR from a cases file; needs YOUR real memories for a meaningful number).
 - Dev storage: this sandbox's proxy rejects PUT to R2, so local runs use a moto S3 server (`uvx --from "moto[server]" moto_server -p 5055`).
 - **Needs you:** allow the Hugging Face hosts, then run `recall_eval.py` with real embeddings and real cases.
+
+## Phase 3 - accounts and tenancy (done, except OAuth providers)
+
+- Migration `0011_auth_flows.sql`; new modules `authflows.rs`, `mailer.rs`, `totp.rs`, `team_admin.rs`.
+- Sign-up (`POST /v1/auth/signup`: password policy, 8 per hour per network, private "My mind" space), email verification, forgot / reset
+  password (always 202, tokens hashed, one use, reset signs out every device), change password, device list + revoke, logout everywhere,
+  TOTP two-factor (RFC 6238 vectors tested; secret sealed with AES-256-GCM; replay protection; 10 hashed recovery codes), login lockout per
+  account AND per network, delete account (erases private spaces incl. vectors and files; refuses while you own a team others use).
+- Teams: single-use hashed invitation links (7 days, optional email), member list, roles, removal with **immediate** effect (member cache
+  cleared), last owner cannot leave.
+- Email: provider abstraction (`EMAIL_PROVIDER=log|resend`), every message recorded in `email_outbox`; audit log table for security events.
+- Production guards: the API refuses to start with `HYPERMIND_DEV_AUTH=1`, without `APP_ENCRYPTION_KEY`, or with `EMAIL_PROVIDER=log` when
+  `HYPERMIND_ENV=production`. Security headers on every response (nosniff, DENY framing, no referrer, no-store).
+- Web: sign-in with two-factor step, sign-up, forgot / reset, email confirmation, account & security page, team members + invitations,
+  join page, unverified-email banner.
+- **Tenant isolation suite** `tools/e2e/tenant_isolation.py`: walks every team-scoped endpoint in the OpenAPI file as a member of team B with
+  team A's ids and header (88 probes over 73 paths). It found one real gap (`POST /items/{id}/opened` answered 204 for a foreign item; now 404).
+- Not done: Google / GitHub / Apple sign-in (needs your OAuth apps; plan section 8.1), passkeys, SSO.
+
+## Phase 4 - billing and quotas (done in code; no real Stripe account was available)
+
+- Migration `0012_billing.sql`: `plans` (free / pro / team / business, placeholder prices and limits: D46), `subscriptions`, `usage_events`
+  (also the cost ledger), `billing_events` (webhook idempotency).
+- API `billing.rs`: entitlements per space, monthly quotas counted from `usage_events`, 402 `quota_exceeded` with limit / used / plan / reset
+  date, enforced on saves, uploads (storage), Ask, AI-tool lookups (MCP) and invitations (open invites count as seats).
+  Stripe Checkout and Customer Portal; signed webhook (HMAC, 5-minute tolerance, each event handled once) for checkout completed,
+  subscription created / updated / deleted, payment failed (7-day grace, owner emailed), invoice paid. Old and new Stripe period shapes.
+- Worker `usage.py`: video / audio minutes are checked before the expensive download and recorded after; vision calls recorded.
+- Web: "Plan and usage" page with meters and plan cards; quota errors link to it.
+- Verified with `tools/e2e/billing.py` against a local stand-in for the Stripe API with self-signed webhooks (35 checks). **Never run against
+  real Stripe.** To go live: create products / prices in Stripe, set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`,
+  `STRIPE_PRICE_TEAM`, point the webhook at `/v1/billing/webhook`, then test in Stripe test mode first.
+- `tools/e2e/run_all.sh` runs all five end-to-end suites (time_travel, visual_recall, auth_flows, tenant_isolation, billing): all pass.

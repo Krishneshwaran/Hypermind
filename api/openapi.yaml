@@ -2022,6 +2022,104 @@ paths:
         "400": { description: "`invalid_invite`: wrong, used or expired." }
         "409": { description: "`already_member`" }
 
+  /v1/billing:
+    get:
+      tags: [billing]
+      operationId: getBilling
+      summary: "The space's plan, what it used this month, and what it may do next (needs migration 0012)"
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plan: { type: object, properties: { id: { type: string }, name: { type: string }, monthly_price_cents: { type: [integer, "null"] } } }
+                  status: { type: string, enum: [active, trialing, past_due, canceled, incomplete] }
+                  period: { type: object, properties: { start: { type: string, format: date-time }, end: { type: string, format: date-time } } }
+                  cancel_at_period_end: { type: boolean }
+                  trial_ends_at: { type: [string, "null"], format: date-time }
+                  usage:
+                    type: object
+                    description: "Keys: items_per_month, ask_per_month, mcp_calls_per_month, video_minutes_per_month, storage_mb, members."
+                    additionalProperties: { type: object, properties: { used: { type: number }, limit: { type: [integer, "null"], description: "null = unlimited" } } }
+                  can_manage: { type: boolean, description: Only owners can change the plan. }
+                  has_customer: { type: boolean }
+                  provider_configured: { type: boolean }
+
+  /v1/billing/plans:
+    get:
+      tags: [billing]
+      operationId: listPlans
+      summary: The plans that can be chosen, with their monthly limits
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        description: { type: string }
+                        monthly_price_cents: { type: [integer, "null"] }
+                        currency: { type: string }
+                        limits: { type: object, additionalProperties: { type: integer, description: "-1 = unlimited" } }
+                        features: { type: array, items: { type: string } }
+                        purchasable: { type: boolean }
+
+  /v1/billing/checkout:
+    post:
+      tags: [billing]
+      operationId: billingCheckout
+      summary: "Start a subscription: returns the payment provider's hosted checkout page (owners only)"
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [plan], properties: { plan: { type: string, enum: [pro, team] } } } } }
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: object, properties: { url: { type: string } } } } }
+        "400": { description: That plan cannot be bought online. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /v1/billing/portal:
+    post:
+      tags: [billing]
+      operationId: billingPortal
+      summary: The provider's page to change card, switch plan, download invoices or cancel (owners only)
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: object, properties: { url: { type: string } } } } }
+        "400": { description: There is no subscription yet. }
+
+  /v1/billing/webhook:
+    post:
+      tags: [billing]
+      operationId: billingWebhook
+      summary: "Payment provider events (Stripe). Public; the `Stripe-Signature` header is the proof."
+      description: |
+        Handles checkout.session.completed, customer.subscription.created / updated / deleted, invoice.payment_failed
+        and invoice.paid. Each event id is handled once. A subscription that is past due keeps its plan for 7 days.
+      security: []
+      responses:
+        "200": { description: Handled, or already handled }
+        "400": { description: "`invalid_signature` (also for a timestamp older than 5 minutes)" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2107,6 +2205,13 @@ components:
     LlmNotConfigured:
       description: The team has not chosen an LLM provider and model in Settings (`llm_not_configured`)
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    QuotaExceeded:
+      description: |
+        402 `quota_exceeded`: the plan's monthly limit (or a size cap) is used up. `error.details` has `limit_key`, `limit`,
+        `used`, `plan`, `resets_at` and `upgrade_url`. Any endpoint that saves, uploads, asks or invites can answer it.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     NeedsMigration:
       description: The feature needs database migration 0008, not applied yet (`needs_migration`)
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }

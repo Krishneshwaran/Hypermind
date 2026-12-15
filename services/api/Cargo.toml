@@ -25,7 +25,7 @@ sha1 = "0.11.0"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "chrono", "json", "macros"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal"] }
-tower-http = { version = "0.6.11", features = ["timeout", "cors"] }
+tower-http = { version = "0.6.11", features = ["timeout", "cors", "set-header"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.9"

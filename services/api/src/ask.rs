@@ -244,6 +244,8 @@ pub async fn ask(
     let (Some(provider), Some(model)) = (s.llm_provider, s.llm_model) else {
         return Err(ApiError::llm_not_configured());
     };
+    // A question to a paid model counts against the plan (only once we know it can be answered).
+    crate::billing::charge(&st, ctx.team_id, &ctx.user_id, crate::billing::Kind::AskQuestion, 1.0).await?;
 
     let results = search_core(
         &st,

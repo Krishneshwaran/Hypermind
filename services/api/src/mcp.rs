@@ -453,7 +453,11 @@ impl HyperMindMcp {
     {
         let id = Self::identity(ctx)?;
         let started = Instant::now();
-        let out = body.await;
+        // Lookups by AI coding tools are metered too; over the quota the tool gets a readable message.
+        let out = match crate::billing::charge(&self.st, id.team_id, &id.user_id, crate::billing::Kind::McpCall, 1.0).await {
+            Ok(()) => body.await,
+            Err(e) => Err(McpError::invalid_params(e.message().to_string(), None)),
+        };
         match &out {
             Ok(f) => self.log(&id, tool, &input, f.count, started, true).await,
             Err(_) => self.log(&id, tool, &input, 0, started, false).await,

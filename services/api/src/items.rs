@@ -331,6 +331,7 @@ pub async fn create_item_core(
         Utc::now(),
     )?;
 
+    crate::billing::check(st, team, crate::billing::Kind::ItemSaved, 1.0).await?;
     let mut tx = st.db.begin().await?;
     if let Some(cid) = body.collection_id {
         let ok: Option<(Uuid,)> =
@@ -397,6 +398,7 @@ pub async fn create_item_core(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    crate::billing::record(st, team, Some(user), crate::billing::Kind::ItemSaved, 1.0, Some(id), serde_json::json!({ "source": source_kind })).await;
 
     load_summary(st, team, id).await
 }

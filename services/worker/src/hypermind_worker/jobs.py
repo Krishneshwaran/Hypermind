@@ -27,7 +27,7 @@ from hypermind_worker.extract import (
     split_paragraphs,
     split_sections,
 )
-from hypermind_worker import github, media, pipeline, social, storage
+from hypermind_worker import github, media, pipeline, social, storage, usage
 from hypermind_worker.links import FetchError, classify_url, fetch, normalize_url, url_hash
 
 log = logging.getLogger("hypermind.jobs")
@@ -312,6 +312,17 @@ def fail(conn: psycopg.Connection, item: dict, message: str, retry: bool) -> Non
             conn.execute("INSERT INTO events (team_id, kind, item_id) VALUES (%s, 'item.updated', %s)", (team, item_id))
 
 
+def _is_media(item: dict) -> bool:
+    """Will this item need the video / audio pipeline? Decided from the link (or the upload's type) before any download."""
+    url = item.get("url")
+    if url:
+        try:
+            return classify_url(url) in MEDIA_TYPES
+        except Exception:  # noqa: BLE001 - an odd link is not a reason to stop
+            return False
+    return False
+
+
 def process_one(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedder) -> str | None:
     """Claims and processes at most one item. Returns its id, or None if the queue is empty."""
     item = claim(conn)
@@ -321,13 +332,23 @@ def process_one(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedd
     ex = None
     try:
         cfg = pipeline.team_config(conn, str(item["team_id"]))
+        if _is_media(item):
+            usage.check_video_minutes(conn, str(item["team_id"]))  # before the expensive download and transcription
         ex, final_norm = extract_item(conn, item, cfg)
         if ex.extraction_status == "failed":
             fail(conn, item, ex.error or "Nothing could be extracted", retry=False)
         else:
             n = store(conn, qdrant, embedder, item, ex, final_norm)
             log.info("item %s ready: %s, %d chunks, %s", item_id, ex.item_type, n, ex.extraction_status)
+            if ex.duration_ms and ex.item_type in ("reel", "video", "audio"):
+                usage.record(conn, str(item["team_id"]), "video_minutes", max(ex.duration_ms / 60000, 0.1), item_id,
+                             item.get("saved_by"), {"type": ex.item_type})
+            described = sum(1 for f in (ex.frames or []) if getattr(f, "description", None))
+            if described:
+                usage.record(conn, str(item["team_id"]), "vision_call", described, item_id, item.get("saved_by"))
             place_on_map(conn, qdrant, str(item["team_id"]), item_id)
+    except usage.QuotaExceeded as e:
+        fail(conn, item, e.user_message, retry=False)
     except UnsupportedType as e:
         fail(conn, item, str(e), retry=False)
     except FetchError as e:

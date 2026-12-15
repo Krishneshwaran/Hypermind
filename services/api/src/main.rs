@@ -4,6 +4,7 @@ mod account;
 mod ask;
 mod auth;
 mod authflows;
+mod billing;
 mod error;
 mod events;
 mod items;
@@ -55,6 +56,7 @@ pub struct AppState {
     pub ask_limits: Arc<ask::AskLimiter>,
     pub storage: Option<storage::Storage>,
     pub auth: Arc<authflows::AuthRuntime>,
+    pub billing: Arc<billing::BillingRuntime>,
 }
 
 /// Builds the HTTP router. Kept separate from `main` so tests can call it directly.
@@ -100,6 +102,11 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/auth/mfa/enable", post(authflows::mfa_enable))
         .route("/v1/auth/mfa/disable", post(authflows::mfa_disable))
         .route("/v1/me", get(account::me).delete(authflows::delete_account))
+        .route("/v1/billing", get(billing::current))
+        .route("/v1/billing/plans", get(billing::list_plans))
+        .route("/v1/billing/checkout", post(billing::checkout))
+        .route("/v1/billing/portal", post(billing::portal))
+        .route("/v1/billing/webhook", post(billing::webhook))
         .route("/v1/teams", post(account::create_team))
         .route("/v1/teams/{team}/invites", post(team_admin::create_invite))
         .route("/v1/teams/{team}/members", get(team_admin::list_members))
@@ -163,11 +170,25 @@ pub fn app(state: AppState) -> Router {
         // and only extension IDs listed in HYPERMIND_EXTENSION_IDS when it is set. No cookies are used
         // (bearer tokens), so credentials stay off.
         .layer(extension_cors())
+        // Safe defaults for every response (the API serves JSON and event streams, never pages): no sniffing, no
+        // framing, no referrers, no caching of account data; HSTS in production (docs/18 section 10).
+        .layer(set_header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .layer(set_header(axum::http::header::X_FRAME_OPTIONS, "DENY"))
+        .layer(set_header(axum::http::header::REFERRER_POLICY, "no-referrer"))
+        .layer(set_header(axum::http::header::CACHE_CONTROL, "no-store"))
         // Nothing may hang forever: any request still running after 60 s gets 408.
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(60),
         ))
+}
+
+/// Adds a response header unless the handler already set it.
+fn set_header(
+    name: axum::http::HeaderName,
+    value: &'static str,
+) -> tower_http::set_header::SetResponseHeaderLayer<axum::http::HeaderValue> {
+    tower_http::set_header::SetResponseHeaderLayer::if_not_present(name, axum::http::HeaderValue::from_static(value))
 }
 
 /// CORS for the browser extension only (the web app is same-origin through the Vite proxy).
@@ -277,6 +298,11 @@ async fn main() {
         .parse()
         .expect("HYPERMIND_API_ADDR must be host:port");
 
+    let production = std::env::var("HYPERMIND_ENV").is_ok_and(|v| v.eq_ignore_ascii_case("production"));
+    assert!(
+        !(production && std::env::var("HYPERMIND_DEV_AUTH").as_deref() == Ok("1")),
+        "HYPERMIND_DEV_AUTH=1 is refused when HYPERMIND_ENV=production: the development token is a master key"
+    );
     let dev_auth = if std::env::var("HYPERMIND_DEV_AUTH").as_deref() == Ok("1") {
         let allow_private_lan = std::env::var("HYPERMIND_DEV_AUTH_ALLOW_LAN").as_deref() == Ok("1");
         assert!(
@@ -336,7 +362,9 @@ async fn main() {
         ask_limits: Arc::default(),
         storage: storage::Storage::from_env(),
         auth: Arc::new(authflows::AuthRuntime::from_env()),
+        billing: Arc::new(billing::BillingRuntime::from_env()),
     };
+    billing::sync_price_ids(&state.db).await;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind HYPERMIND_API_ADDR");
@@ -404,6 +432,7 @@ mod tests {
             login_limits: Arc::default(),
             ask_limits: Arc::default(),
             auth: Arc::default(),
+            billing: Arc::default(),
             storage: None,
         }
     }

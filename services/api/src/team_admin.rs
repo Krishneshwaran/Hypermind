@@ -64,6 +64,9 @@ pub async fn create_invite(
     if members >= MAX_MEMBERS {
         return Err(ApiError::invalid("this team is full"));
     }
+    // Plan member cap: invitations that are still open count as seats, so a team cannot invite past its plan.
+    let (open,): (i64,) = sqlx::query_as("SELECT count(*) FROM invites WHERE team_id = $1 AND used_by IS NULL AND expires_at > now()").bind(team).fetch_one(&st.db).await?;
+    crate::billing::check_members(&st, team, open + 1).await?;
     let email = match b.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
         Some(e) => Some(crate::authflows::normalize_email(e)?),
         None => None,

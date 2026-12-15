@@ -17,7 +17,11 @@ import { MapPage } from './pages/MapPage'
 import { SavePage } from './pages/SavePage'
 import { SearchPage } from './pages/SearchPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { SignInPage } from './pages/SignInPage'
+import { AuthFlow, VerifyEmail } from './pages/AuthPages'
+import { AccountPage } from './pages/AccountPage'
+import { BillingPage } from './pages/BillingPage'
+import { JoinPage } from './pages/JoinPage'
+import { TeamMembersPage } from './pages/TeamMembersPage'
 import { TeamSetupPage } from './pages/TeamSetupPage'
 import { TokensPage } from './pages/TokensPage'
 import { SessionContext, type AppSession } from './session'
@@ -62,7 +66,7 @@ function Gate() {
   }, [me.data, teamId])
 
   if (!signedIn || (me.error instanceof ApiError && me.error.status === 401)) {
-    return <SignInPage onSignedIn={() => { setSignedIn(true); void me.refetch() }} />
+    return <AuthFlow onSignedIn={() => { setSignedIn(true); void me.refetch() }} />
   }
   if (me.isPending) {
     return (
@@ -94,6 +98,11 @@ function Gate() {
           <Route path="map" element={<MapPage />} />
           <Route path="items/:id" element={<ItemPage />} />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="settings/account" element={<AccountPage />} />
+          <Route path="settings/billing" element={<BillingPage />} />
+          <Route path="settings/team" element={<TeamMembersPage />} />
+          <Route path="join/:code" element={<JoinPage />} />
+          <Route path="verify-email" element={<VerifyEmail />} />
           <Route path="settings/tokens" element={<TokensPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>

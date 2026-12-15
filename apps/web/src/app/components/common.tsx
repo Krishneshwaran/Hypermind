@@ -1,6 +1,7 @@
 import { AlertTriangle, AudioLines, CheckCircle2, CircleDashed, Code2, FileText, Film, FolderGit2, Globe, Image, Loader2, MessageSquare, NotebookText, Sparkles, StickyNote, Video } from 'lucide-react'
 import type { ComponentType, ReactNode } from 'react'
-import { errorMessage } from '@/api/client'
+import { Link } from 'react-router-dom'
+import { ApiError, errorMessage } from '@/api/client'
 import type { ItemStatus, ItemType } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
@@ -24,6 +25,7 @@ export function ErrorNotice({ error, className }: { error: unknown; className?: 
   return (
     <p role="alert" className={cn('text-sm text-destructive', className)}>
       {errorMessage(error)}
+      {error instanceof ApiError && error.code === 'quota_exceeded' && <> <Link to="/settings/billing" className="underline">See plans</Link></>}
     </p>
   )
 }

@@ -1,5 +1,5 @@
 import {
-  BookOpen, Brain, CalendarDays, ChevronsUpDown, GraduationCap, Library, Lock, LogOut, Map, Newspaper, PlusCircle, Search,
+  BookOpen, Brain, CalendarDays, ChevronsUpDown, CreditCard, GraduationCap, Library, Lock, LogOut, Map, Newspaper, PlusCircle, Search,
   Settings, Sparkles, Users,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
@@ -64,7 +64,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
     <li key={item.to}>
       <NavLink
         to={item.to}
-        end={item.to === '/'}
+        end={item.to === '/' || item.to === '/settings'}
         onClick={onNavigate}
         className={({ isActive }) =>
           cn('flex h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-sm no-underline transition-colors',
@@ -107,7 +107,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <ul className="space-y-0.5">{s.items.map(link)}</ul>
           </div>
         ))}
-        <ul className="space-y-0.5 border-t border-nav-border pt-3">{link({ to: '/settings', label: 'Settings', icon: Settings })}</ul>
+        <ul className="space-y-0.5 border-t border-nav-border pt-3">{link({ to: '/settings', label: 'Settings', icon: Settings })}{link({ to: '/settings/team', label: team.kind === 'personal' ? 'Teams' : 'Members', icon: Users })}{link({ to: '/settings/billing', label: 'Plan and usage', icon: CreditCard })}{link({ to: '/settings/account', label: 'Account & security', icon: Lock })}</ul>
       </nav>
 
       <div className="shrink-0 px-3 pb-3">
