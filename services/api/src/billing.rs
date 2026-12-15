@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use uuid::Uuid;
 
-use crate::{AppState, auth::AuthUser, error::ApiError, schema};
+use crate::{AppState, error::ApiError, schema};
 
 /// A `past_due` subscription keeps its plan this long while the payment is retried.
 const GRACE_DAYS: i64 = 7;
@@ -415,11 +415,8 @@ pub async fn check_members(st: &AppState, team: Uuid, adding: i64) -> Result<(),
 
 // ------------------------------------------------------------------ API: plans and the current plan
 
-/// `GET /v1/billing/plans`: what can be bought.
-pub async fn list_plans(
-    State(st): State<AppState>,
-    _user: AuthUser,
-) -> Result<Json<Value>, ApiError> {
+/// `GET /v1/billing/plans`: what can be bought. Public: the pricing section shows it to people who have no account yet.
+pub async fn list_plans(State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
     schema::require(&st, 12).await?;
     type PlanListRow = (
         String,

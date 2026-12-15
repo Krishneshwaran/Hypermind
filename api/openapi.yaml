@@ -2063,6 +2063,7 @@ paths:
       tags: [billing]
       operationId: listPlans
       summary: The plans that can be chosen, with their monthly limits
+      security: []
       responses:
         "200":
           description: OK

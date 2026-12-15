@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom'
 import { ApiError, api, session } from '@/api/client'
 import { useMe } from '@/api/hooks'
 import { Button } from '@/components/ui/button'
@@ -83,6 +83,7 @@ function Gate() {
   return (
     <SessionContext.Provider value={value}>
       <Routes>
+        {['signin', 'signup'].map(p => <Route key={p} path={p} element={<Navigate to="/" replace />} />)}
         {['privacy', 'terms', 'security', 'subprocessors'].map(p => <Route key={p} path={p} element={<LegalPage />} />)}
         {/* For the Android app's WebView: the map without the sidebar and top bar. */}
         <Route path="embed/map" element={<div className="min-h-dvh bg-background p-2"><MapPage /></div>} />

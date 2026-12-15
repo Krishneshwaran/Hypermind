@@ -6,6 +6,7 @@ import { ApiError, api, errorMessage, session } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { LandingPage } from './LandingPage'
 import { LegalPage, isLegalPath } from './LegalPage'
 
 type LoginResponse = { token: string; expires_at: string }
@@ -97,7 +98,7 @@ function OAuthCallback({ onSignedIn }: { onSignedIn: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   return (
-    <AuthCard title="Signing you in" footer={<Link to="/" className="underline">Back to sign in</Link>}>
+    <AuthCard title="Signing you in" footer={<Link to="/signin" className="underline">Back to sign in</Link>}>
       {error && <Err text={error} />}
       {needCode ? (
         <form className="space-y-3" onSubmit={(e: FormEvent) => { e.preventDefault(); void finish(code.trim()) }}>
@@ -114,6 +115,7 @@ function OAuthCallback({ onSignedIn }: { onSignedIn: () => void }) {
 export function AuthFlow({ onSignedIn }: { onSignedIn: () => void }) {
   const { pathname } = useLocation()
   if (isLegalPath(pathname)) return <LegalPage />
+  if (pathname === '/') return <LandingPage />
   if (pathname.startsWith('/auth/callback/')) return <OAuthCallback onSignedIn={onSignedIn} />
   if (pathname === '/signup') return <SignUp onSignedIn={onSignedIn} />
   if (pathname === '/forgot-password') return <Forgot />
@@ -123,6 +125,7 @@ export function AuthFlow({ onSignedIn }: { onSignedIn: () => void }) {
 }
 
 function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
+  const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')
@@ -140,6 +143,7 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
         body: JSON.stringify({ email: email.trim(), password, ...(needCode ? { code: code.trim() } : {}) }),
       })
       session.setToken(r.token)
+      navigate('/', { replace: true })
       onSignedIn()
     } catch (err) {
       session.clear()
@@ -168,6 +172,7 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
 }
 
 function SignUp({ onSignedIn }: { onSignedIn: () => void }) {
+  const navigate = useNavigate()
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -180,6 +185,7 @@ function SignUp({ onSignedIn }: { onSignedIn: () => void }) {
     try {
       const r = await api<LoginResponse>('/v1/auth/signup', { method: 'POST', team: false, body: JSON.stringify({ email: email.trim(), password, display_name: name.trim() }) })
       session.setToken(r.token)
+      navigate('/', { replace: true })
       onSignedIn()
     } catch (err) {
       session.clear()
@@ -189,7 +195,7 @@ function SignUp({ onSignedIn }: { onSignedIn: () => void }) {
     }
   }
   return (
-    <AuthCard title="Create your account" description="A private space for everything you see, plus teams when you want them." footer={<>Have an account? <Link to="/" className="underline">Sign in</Link></>}>
+    <AuthCard title="Create your account" description="A private space for everything you see, plus teams when you want them." footer={<>Have an account? <Link to="/signin" className="underline">Sign in</Link></>}>
       <form onSubmit={submit} className="space-y-3">
         <Input value={name} onChange={e => setName(e.target.value)} placeholder="Your name" aria-label="Name" autoComplete="name" autoFocus required maxLength={80} />
         <Input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="Email" aria-label="Email" autoComplete="email" required />
@@ -223,7 +229,7 @@ function Forgot() {
     }
   }
   return (
-    <AuthCard title="Reset your password" footer={<Link to="/" className="underline">Back to sign in</Link>}>
+    <AuthCard title="Reset your password" footer={<Link to="/signin" className="underline">Back to sign in</Link>}>
       {sent ? (
         <p className="text-sm">If an account exists for <b>{email}</b>, a link to choose a new password is on its way. It works for one hour.</p>
       ) : (
@@ -263,7 +269,7 @@ function Reset() {
       {done ? (
         <div className="space-y-3 text-sm">
           <p className="flex items-center gap-2"><CheckCircle2 className="size-4 text-success" /> Password changed.</p>
-          <Button className="w-full" onClick={() => navigate('/')}>Sign in</Button>
+          <Button className="w-full" onClick={() => navigate('/signin')}>Sign in</Button>
         </div>
       ) : !token ? (
         <p className="text-sm text-destructive">This link is incomplete. Ask for a new reset email.</p>
