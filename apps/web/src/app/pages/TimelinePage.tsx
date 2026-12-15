@@ -188,13 +188,13 @@ function Calendar({ selected, onSelect }: { selected: string; onSelect: (d: stri
         <ErrorNotice error={q.error} />
         {q.isPending ? <Skeleton className="h-32 rounded-lg" /> : gran === 'day' ? (
           <div className="overflow-x-auto">
-            <div className="inline-flex flex-col gap-1">
-              <div className="flex gap-[3px] pl-8 text-[10px] text-muted-foreground">
-                {monthNames.map((m, i) => <span key={i} className="w-[14px] overflow-visible whitespace-nowrap">{m}</span>)}
+            <div className="inline-flex flex-col gap-[6px]">
+              <div className="flex gap-[6px] pl-8 text-[10px] text-muted-foreground">
+                {monthNames.map((m, i) => <span key={i} className="w-[18px] overflow-visible whitespace-nowrap">{m}</span>)}
               </div>
               {[0, 1, 2, 3, 4, 5, 6].map(dow => (
-                <div key={dow} className="flex items-center gap-[3px]">
-                  <span className="w-7 text-[10px] text-muted-foreground">{dow % 2 ? new Date(2026, 0, 4 + dow).toLocaleString(undefined, { weekday: 'short' }) : ''}</span>
+                <div key={dow} className="flex items-center gap-[6px]">
+                  <span className="w-7 shrink-0 text-[10px] text-muted-foreground">{dow % 2 ? new Date(2026, 0, 4 + dow).toLocaleString(undefined, { weekday: 'short' }) : ''}</span>
                   {weeks.map((w, i) => {
                     const d = w[dow]
                     const key = localDay(d)
@@ -203,7 +203,7 @@ function Calendar({ selected, onSelect }: { selected: string; onSelect: (d: stri
                     return (
                       <button key={i} type="button" disabled={future} onClick={() => onSelect(key)}
                         title={`${d.toLocaleDateString()}: ${n}`} aria-label={`${d.toDateString()}, ${n} memories`}
-                        className={cn('size-[14px] rounded-[3px] transition-transform enabled:cursor-pointer enabled:hover:scale-125',
+                        className={cn('size-[18px] rounded-[4px] transition-transform enabled:cursor-pointer enabled:hover:scale-125',
                           future ? 'opacity-0' : n === 0 ? 'bg-muted' : '', key === selected && 'ring-2 ring-nav-ink ring-offset-1')}
                         style={shade(n)} />
                     )

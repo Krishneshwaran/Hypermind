@@ -232,7 +232,8 @@ export function MapCanvas2D<P extends FlatPoint>({
       ref={host}
       className={cn('touch-none overflow-hidden outline-none select-none', grabbing ? 'cursor-grabbing' : 'cursor-grab', className)}
       tabIndex={0}
-      role="img"
+      role="application"
+      aria-roledescription="interactive map"
       aria-label={`Map of ${points.length} saved items in ${clusters.length} groups. The side panel lists the same items.`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

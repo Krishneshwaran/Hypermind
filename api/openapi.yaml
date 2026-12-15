@@ -2128,6 +2128,67 @@ paths:
         "200": { description: Handled, or already handled }
         "400": { description: "`invalid_signature` (also for a timestamp older than 5 minutes)" }
 
+  /v1/auth/oauth/providers:
+    get:
+      tags: [auth]
+      operationId: oauthProviders
+      summary: Which "Continue with ..." buttons to show (Google and GitHub, when configured)
+      security: []
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: object, properties: { providers: { type: array, items: { type: object, properties: { id: { type: string, enum: [google, github] }, name: { type: string } } } } } } } }
+
+  /v1/auth/oauth/{provider}/start:
+    get:
+      tags: [auth]
+      operationId: oauthStart
+      summary: The provider's sign-in URL (authorization code flow with PKCE; the state works once, for 10 minutes)
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [google, github] } }
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: object, properties: { url: { type: string } } } } }
+        "404": { description: Provider not configured. }
+
+  /v1/auth/oauth/{provider}/callback:
+    post:
+      tags: [auth]
+      operationId: oauthCallback
+      summary: Finish the sign-in with the code and state the provider sent back to `{APP_URL}/auth/callback/{provider}`
+      description: |
+        Signs in the linked account, links an existing account with the same **verified** email, or creates a new one.
+        An unverified password account with that email is neutralised first (password replaced, sessions revoked,
+        two-factor cleared). An account with two-factor on answers 401 `mfa_required` until `mfa_code` is sent.
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [google, github] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, state]
+              properties: { code: { type: string }, state: { type: string }, mfa_code: { type: string } }
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  expires_at: { type: string, format: date-time }
+                  created: { type: boolean, description: True when this sign-in made a new account. }
+                  email_verified: { type: boolean }
+                  user: { type: object, properties: { user_id: { type: string }, email: { type: string }, display_name: { type: string } } }
+        "400": { description: "`oauth_failed`: expired or used state, refused code, or no verified email at the provider." }
+        "401": { description: "`mfa_required` or `invalid_code`" }
+
 components:
   securitySchemes:
     bearerAuth:

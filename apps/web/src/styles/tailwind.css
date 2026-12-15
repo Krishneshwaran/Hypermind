@@ -23,7 +23,7 @@
   --accent-foreground: #1c1c1c;
   --destructive: #e82646;
   --destructive-foreground: #ffffff;
-  --success: #16a34a;
+  --success: #15803d; /* 5:1 on white, 4.6:1 on the soft tint: WCAG AA */
   --success-soft: #ecfdf3;
   --warning: #b45309;
   --warning-soft: #fef8ea;
@@ -34,8 +34,8 @@
   --nav-canvas: #f6f6f6;
   --nav-surface: #ffffff;
   --nav-foreground: #262626;
-  --nav-muted: #8c8c8c;
-  --nav-muted-strong: #6b6b6b;
+  --nav-muted: #666666; /* 5.3:1 on the panel: WCAG AA */
+  --nav-muted-strong: #4d4d4d;
   --nav-hover: #f4f4f4;
   --nav-active: #eeeeee;
   --nav-border: #ececec;
