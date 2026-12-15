@@ -55,7 +55,7 @@ pub struct RateLimiter {
 }
 
 impl RateLimiter {
-    fn allow(&self, token: Uuid) -> bool {
+    pub fn allow(&self, token: Uuid) -> bool {
         let mut map = self.windows.lock().expect("rate limiter lock");
         let now = Instant::now();
         let entry = map.entry(token).or_insert((now, 0));

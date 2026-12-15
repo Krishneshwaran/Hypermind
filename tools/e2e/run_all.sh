@@ -27,4 +27,5 @@ run tenant_isolation python3 tools/e2e/tenant_isolation.py
 run billing          python3 tools/e2e/billing.py
 run admin            python3 tools/e2e/admin.py
 run oauth            python3 tools/e2e/oauth.py
+run api_tokens       python3 tools/e2e/api_tokens.py
 exit $fail

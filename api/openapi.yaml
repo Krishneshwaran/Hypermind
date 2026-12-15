@@ -12,8 +12,8 @@ info:
   title: HyperMind API
   version: 0.1.0
   description: >
-    Rust API for HyperMind. Apps authenticate with a Neon Auth JWT; AI tools (MCP) use a
-    personal token starting with `hm_`. All JSON field names are snake_case, times are
+    Rust API for HyperMind. Apps sign in with email and password (or Google / GitHub) and send the session token; AI tools
+    (MCP) and integrations use a personal token starting with `hm_`. All JSON field names are snake_case, times are
     ISO 8601 UTC.
 servers:
   - url: https://{api_host}
@@ -2197,6 +2197,11 @@ components:
       description: >
         Apps: session token `hs_...` from POST /v1/auth/login (ADR 0009). Neon Auth JWT is not used yet (V2).
         AI tools on /mcp: personal token `hm_...`.
+        Integrations (Zapier, Make, scripts): the same personal token also works on a short list of REST routes, bound to
+        its own team (so `X-Team-Id` may be left out, and naming another team is 403): `GET /v1/items`, `POST /v1/items`,
+        `GET /v1/items/{id}`, `GET /v1/items/{id}/similar`, `GET /v1/search`, `GET /v1/recall`, `GET /v1/timeline`,
+        `GET /v1/timeline/near`, `GET /v1/timeline/day`. Everything else answers 403 for a token.
+        Every authenticated person or token is limited to 1,500 requests a minute (429).
 
   parameters:
     TeamHeader:
