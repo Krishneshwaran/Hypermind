@@ -27,7 +27,7 @@ from hypermind_worker.extract import (
     split_paragraphs,
     split_sections,
 )
-from hypermind_worker import github, media, pipeline, social, storage, usage
+from hypermind_worker import github, maintenance, media, pipeline, social, storage, usage
 from hypermind_worker.links import FetchError, classify_url, fetch, normalize_url, url_hash
 
 log = logging.getLogger("hypermind.jobs")
@@ -397,6 +397,7 @@ def run_forever(database_url: str, qdrant: QdrantClient, embedder: Embedder, sto
     except Exception:  # noqa: BLE001 - filters work without indexes, only slower
         log.warning("could not check Qdrant payload indexes", exc_info=True)
     last_knowledge = 0.0
+    last_maintenance = 0.0
     while not stop.is_set():
         try:
             with psycopg.connect(database_url, row_factory=dict_row, autocommit=True) as conn:
@@ -407,6 +408,10 @@ def run_forever(database_url: str, qdrant: QdrantClient, embedder: Embedder, sto
                         if time.time() - last_map_check > 60:
                             last_map_check = time.time()
                             refresh_maps(conn, qdrant)
+                        # Housekeeping of personal data (retention), hourly.
+                        if time.time() - last_maintenance > 3600:
+                            last_maintenance = time.time()
+                            maintenance.run(conn)
                         # Topic pages, recaps, review cards (docs/17), at most every 15 minutes.
                         if time.time() - last_knowledge > knowledge.CHECK_EVERY_S:
                             last_knowledge = time.time()

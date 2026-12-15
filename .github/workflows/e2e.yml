@@ -47,17 +47,19 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - run: cargo build
         working-directory: services/api
-      - run: uv sync && uvx --from "moto[server]" moto_server -p 5055 &
-        working-directory: services/worker
-      - run: |
-          sleep 15
-          uv run python -c "import boto3; boto3.client('s3', endpoint_url='http://127.0.0.1:5055', aws_access_key_id='local', aws_secret_access_key='localsecret', region_name='us-east-1').create_bucket(Bucket='hm-local')"
+      - name: Python worker dependencies and the S3 stand-in
+        run: |
+          (cd services/worker && uv sync)
+          (nohup uvx --from "moto[server]" moto_server -p 5055 > "$RUNNER_TEMP/moto.log" 2>&1 &)
+          sleep 20
+          services/worker/.venv/bin/python -c "import boto3; boto3.client('s3', endpoint_url='http://127.0.0.1:5055', aws_access_key_id='local', aws_secret_access_key='localsecret', region_name='us-east-1').create_bucket(Bucket='hm-local')"
+      - name: Database, vector collections, worker, test account
+        run: |
           bun tools/migrate.ts
-          uv run python -m hypermind_worker.qdrant_setup
-          (nohup uv run hypermind-worker > "$RUNNER_TEMP/worker.log" 2>&1 &)
-          sleep 10
-          HM_PASSWORD="$HM_PASSWORD" bun tools/create-user.ts "$HM_EMAIL" "CI" --team "CI team" || true
-        working-directory: services/worker
+          (cd services/worker && uv run python -m hypermind_worker.qdrant_setup)
+          (cd services/worker && nohup uv run hypermind-worker > "$RUNNER_TEMP/worker.log" 2>&1 &)
+          sleep 15
+          HM_PASSWORD="$HM_PASSWORD" bun tools/create-user.ts "$HM_EMAIL" "CI" --team "CI team"
         env: { HM_PASSWORD: ci-password-for-e2e-runs }
       - run: pip install pyyaml pillow
       - run: tools/e2e/run_all.sh

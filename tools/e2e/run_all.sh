@@ -5,7 +5,7 @@
 #   HM_EMAIL / HM_PASSWORD (for time_travel and visual_recall). Exit code 1 if any suite fails.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-set -a; . ./.env; set +a
+set -a; [ -f ./.env ] && . ./.env; set +a   # in CI the settings come from the environment
 fail=0
 start_api() {
   pkill -f target/debug/hypermind-api 2>/dev/null; sleep 1

@@ -1,0 +1,6 @@
+# Replace the placeholders before launch (RFC 9116).
+Contact: mailto:security@example.com
+Expires: 2027-12-15T00:00:00.000Z
+Preferred-Languages: en
+Policy: https://app.example.com/security
+Canonical: https://app.example.com/.well-known/security.txt

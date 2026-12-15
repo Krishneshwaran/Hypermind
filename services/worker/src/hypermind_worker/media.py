@@ -107,8 +107,21 @@ def _login_needed(msg: str) -> bool:
     return any(s in msg.lower() for s in ("login", "cookies", "empty media response", "not granting access", "private"))
 
 
+def platform_downloads_enabled() -> bool:
+    """May the worker download video from social platforms on a person's behalf? Their terms of service generally forbid
+    automated downloading (docs/18 section 6, D49), so a production server leaves it OFF unless PLATFORM_DOWNLOADS=1;
+    development defaults to on. Without it a link is saved with its public details only, and the person can upload the file."""
+    v = os.environ.get("PLATFORM_DOWNLOADS")
+    if v is not None:
+        return v.strip().lower() not in ("", "0", "false", "no")
+    return os.environ.get("HYPERMIND_ENV", "").strip().lower() != "production"
+
+
 def _extract(url: str, opts: dict, download: bool) -> dict:
     import yt_dlp
+
+    if download and not platform_downloads_enabled():
+        raise MediaError("Downloading video from this site is turned off on this server. Saved the link and its details; upload the video file to save it in full")
 
     try:
         with yt_dlp.YoutubeDL(opts) as y:
