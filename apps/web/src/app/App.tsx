@@ -20,6 +20,7 @@ import { SettingsPage } from './pages/SettingsPage'
 import { AuthFlow, VerifyEmail } from './pages/AuthPages'
 import { AccountPage } from './pages/AccountPage'
 import { AdminPage } from './pages/AdminPage'
+import { LegalPage } from './pages/LegalPage'
 import { BillingPage } from './pages/BillingPage'
 import { JoinPage } from './pages/JoinPage'
 import { TeamMembersPage } from './pages/TeamMembersPage'
@@ -82,6 +83,7 @@ function Gate() {
   return (
     <SessionContext.Provider value={value}>
       <Routes>
+        {['privacy', 'terms', 'security', 'subprocessors'].map(p => <Route key={p} path={p} element={<LegalPage />} />)}
         {/* For the Android app's WebView: the map without the sidebar and top bar. */}
         <Route path="embed/map" element={<div className="min-h-dvh bg-background p-2"><MapPage /></div>} />
         <Route element={<Shell />}>

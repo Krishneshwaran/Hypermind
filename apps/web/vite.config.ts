@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => {
       host: '127.0.0.1',
       port: 3000,
       strictPort: true,
+      fs: { allow: ['../..'] }, // the legal pages import Markdown from docs/legal
       proxy: { '/v1': api, '/healthz': api, '/readyz': api },
     },
   }

@@ -5,6 +5,7 @@ import { ApiError, api, errorMessage, session } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { LegalPage, isLegalPath } from './LegalPage'
 
 type LoginResponse = { token: string; expires_at: string }
 
@@ -43,6 +44,7 @@ const Err = ({ text }: { text: string | null }) => (text ? <p role="alert" class
 /** What a signed-out person sees: sign in, create an account, forgot / reset password, verify email. */
 export function AuthFlow({ onSignedIn }: { onSignedIn: () => void }) {
   const { pathname } = useLocation()
+  if (isLegalPath(pathname)) return <LegalPage />
   if (pathname === '/signup') return <SignUp onSignedIn={onSignedIn} />
   if (pathname === '/forgot-password') return <Forgot />
   if (pathname === '/reset-password') return <Reset />
@@ -123,6 +125,7 @@ function SignUp({ onSignedIn }: { onSignedIn: () => void }) {
         <Input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Password (10+ characters)" aria-label="Password" autoComplete="new-password" required minLength={10} />
         <p className="text-xs text-muted-foreground">Use a long phrase you can remember. Short or common passwords are refused.</p>
         <Err text={error} />
+        <p className="text-xs text-muted-foreground">By creating an account you agree to the <Link to="/terms" className="underline">Terms</Link> and the <Link to="/privacy" className="underline">Privacy Policy</Link>.</p>
         <Submit busy={busy} disabled={!name.trim() || !email.trim() || password.length < 10}>Create account</Submit>
       </form>
     </AuthCard>
