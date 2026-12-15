@@ -233,6 +233,11 @@ fn hash_password(password: &str) -> Result<String, ApiError> {
         .map_err(ApiError::internal)
 }
 
+/// `hash_password` for modules that already run it on a blocking thread.
+pub fn hash_password_pub(password: &str) -> Result<String, ApiError> {
+    hash_password(password)
+}
+
 async fn hash_blocking(password: String) -> Result<String, ApiError> {
     tokio::task::spawn_blocking(move || hash_password(&password))
         .await

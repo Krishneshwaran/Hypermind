@@ -20,10 +20,11 @@ STEPS: list[tuple[str, str]] = [
     ("old emails", "DELETE FROM email_outbox WHERE created_at < now() - interval '365 days'"),
     ("finished invitations", "DELETE FROM invites WHERE (used_at IS NOT NULL AND used_at < now() - interval '30 days') OR expires_at < now() - interval '30 days'"),
     ("old webhook payloads", "UPDATE billing_events SET payload = '{}' WHERE received_at < now() - interval '180 days' AND payload <> '{}'::jsonb"),
+    ("expired sign-in attempts", "DELETE FROM oauth_states WHERE expires_at < now() - interval '1 hour'"),
     ("old audit entries", "DELETE FROM audit_log WHERE created_at < now() - interval '730 days'"),
     ("old usage rows", "DELETE FROM usage_events WHERE occurred_at < now() - interval '400 days'"),
 ]
-_OPTIONAL = {"auth_tokens", "sessions", "email_outbox", "invites", "billing_events", "audit_log", "usage_events"}
+_OPTIONAL = {"auth_tokens", "sessions", "email_outbox", "invites", "billing_events", "audit_log", "usage_events", "oauth_states"}
 
 
 def run(conn: psycopg.Connection) -> dict[str, int]:

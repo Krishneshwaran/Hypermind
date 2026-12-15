@@ -16,6 +16,7 @@ mod map;
 mod mailer;
 mod mcp;
 mod metrics;
+mod oauth;
 mod recall;
 mod schema;
 mod search;
@@ -93,6 +94,9 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/auth/login", post(sessions::login))
         .route("/v1/auth/logout", post(sessions::logout))
         .route("/v1/auth/signup", post(authflows::signup))
+        .route("/v1/auth/oauth/providers", get(oauth::list))
+        .route("/v1/auth/oauth/{provider}/start", get(oauth::start))
+        .route("/v1/auth/oauth/{provider}/callback", post(oauth::callback))
         .route("/v1/auth/verify-email", post(authflows::verify_email))
         .route("/v1/auth/resend-verification", post(authflows::resend_verification))
         .route("/v1/auth/forgot-password", post(authflows::forgot_password))

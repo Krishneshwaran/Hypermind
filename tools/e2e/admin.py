@@ -34,10 +34,12 @@ def check(name, ok, detail=""):
 
 
 st, r = call("POST", "/v1/auth/signup", {"email": ADMIN, "password": PW, "display_name": "Admin"})
+fresh = st == 201  # on re-runs the account exists and is already confirmed
 if st == 409:
     st, r = call("POST", "/v1/auth/login", {"email": ADMIN, "password": PW})
 tok = r["token"]
-check("admin: not an admin until the email is confirmed", call("GET", "/v1/admin/overview", token=tok)[0] == 404)
+if fresh:
+    check("admin: not an admin until the email is confirmed", call("GET", "/v1/admin/overview", token=tok)[0] == 404)
 mail = sql(f"select body from email_outbox where to_email='{ADMIN}' and kind='verify_email' order by created_at desc limit 1")
 t = re.search(r"token=(\w+)", mail)
 if t: call("POST", "/v1/auth/verify-email", {"token": t.group(1)})
