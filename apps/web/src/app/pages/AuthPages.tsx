@@ -1,5 +1,6 @@
 import { Brain, CheckCircle2, Loader2 } from 'lucide-react'
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, api, errorMessage, session } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -41,10 +42,79 @@ function Submit({ busy, disabled, children }: { busy: boolean; disabled?: boolea
 
 const Err = ({ text }: { text: string | null }) => (text ? <p role="alert" className="text-sm text-destructive">{text}</p> : null)
 
+function OAuthButtons() {
+  const q = useQuery({ queryKey: ['oauth-providers'], queryFn: () => api<{ providers: { id: string; name: string }[] }>('/v1/auth/oauth/providers', { team: false }).then(r => r.providers), staleTime: 300_000 })
+  const [error, setError] = useState<string | null>(null)
+  if (!q.data?.length) return null
+  async function go(id: string) {
+    setError(null)
+    try {
+      const r = await api<{ url: string }>(`/v1/auth/oauth/${id}/start`, { team: false })
+      location.assign(r.url)
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+  return (
+    <div className="space-y-2">
+      <p className="text-center text-xs text-muted-foreground">or</p>
+      {q.data.map(p => <Button key={p.id} type="button" variant="outline" className="w-full" onClick={() => go(p.id)}>Continue with {p.name}</Button>)}
+      <Err text={error} />
+    </div>
+  )
+}
+
+/** The page the provider sends the browser back to: finishes the sign-in with the code and state in the address. */
+function OAuthCallback({ onSignedIn }: { onSignedIn: () => void }) {
+  const provider = useLocation().pathname.split('/').pop() ?? ''
+  const [params] = useSearchParams()
+  const navigate = useNavigate()
+  const [error, setError] = useState<string | null>(params.get('error') ? 'The sign-in was cancelled.' : null)
+  const [needCode, setNeedCode] = useState(false)
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const started = useRef(false)
+  const finish = async (mfa?: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await api<LoginResponse>(`/v1/auth/oauth/${provider}/callback`, { method: 'POST', team: false, body: JSON.stringify({ code: params.get('code'), state: params.get('state'), ...(mfa ? { mfa_code: mfa } : {}) }) })
+      session.setToken(r.token)
+      navigate('/', { replace: true })
+      onSignedIn()
+    } catch (err) {
+      session.clear()
+      if (err instanceof ApiError && err.code === 'mfa_required') setNeedCode(true)
+      else setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  useEffect(() => {
+    if (started.current || !params.get('code') || error) return
+    started.current = true // the code works once, and React runs effects twice in development
+    void finish()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return (
+    <AuthCard title="Signing you in" footer={<Link to="/" className="underline">Back to sign in</Link>}>
+      {error && <Err text={error} />}
+      {needCode ? (
+        <form className="space-y-3" onSubmit={(e: FormEvent) => { e.preventDefault(); void finish(code.trim()) }}>
+          <p className="text-sm">Enter the 6-digit code from your authenticator app, or a recovery code.</p>
+          <Input value={code} onChange={e => setCode(e.target.value)} placeholder="123456" aria-label="Code" autoComplete="one-time-code" inputMode="numeric" autoFocus required />
+          <Submit busy={busy} disabled={!code.trim()}>Verify and sign in</Submit>
+        </form>
+      ) : !error && <Loader2 className="size-5 animate-spin" aria-label="Signing in" />}
+    </AuthCard>
+  )
+}
+
 /** What a signed-out person sees: sign in, create an account, forgot / reset password, verify email. */
 export function AuthFlow({ onSignedIn }: { onSignedIn: () => void }) {
   const { pathname } = useLocation()
   if (isLegalPath(pathname)) return <LegalPage />
+  if (pathname.startsWith('/auth/callback/')) return <OAuthCallback onSignedIn={onSignedIn} />
   if (pathname === '/signup') return <SignUp onSignedIn={onSignedIn} />
   if (pathname === '/forgot-password') return <Forgot />
   if (pathname === '/reset-password') return <Reset />
@@ -92,6 +162,7 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
         <Submit busy={busy} disabled={!email.trim() || !password || (needCode && !code.trim())}>{needCode ? 'Verify and sign in' : 'Sign in'}</Submit>
         {!needCode && <p className="text-right text-xs"><Link to="/forgot-password" className="text-muted-foreground underline">Forgot your password?</Link></p>}
       </form>
+      {!needCode && <OAuthButtons />}
     </AuthCard>
   )
 }
@@ -128,6 +199,7 @@ function SignUp({ onSignedIn }: { onSignedIn: () => void }) {
         <p className="text-xs text-muted-foreground">By creating an account you agree to the <Link to="/terms" className="underline">Terms</Link> and the <Link to="/privacy" className="underline">Privacy Policy</Link>.</p>
         <Submit busy={busy} disabled={!name.trim() || !email.trim() || password.length < 10}>Create account</Submit>
       </form>
+      <OAuthButtons />
     </AuthCard>
   )
 }
