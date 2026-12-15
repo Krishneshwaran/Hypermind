@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import json
 import logging
 import threading
@@ -31,7 +32,9 @@ from hypermind_worker.links import FetchError, classify_url, fetch, normalize_ur
 
 log = logging.getLogger("hypermind.jobs")
 
-CHUNKS, ITEMS, IMAGES = "chunks_v1", "items_v1", "images_v1"
+# QDRANT_COLLECTION_SUFFIX lets dev, staging and test environments share one Qdrant cluster (docs/18 section 8.6).
+_SUFFIX = os.environ.get("QDRANT_COLLECTION_SUFFIX", "")
+CHUNKS, ITEMS, IMAGES = f"chunks_v1{_SUFFIX}", f"items_v1{_SUFFIX}", f"images_v1{_SUFFIX}"
 MAX_ATTEMPTS = 3
 BACKOFF = {1: "30 seconds", 2: "2 minutes"}
 WEB_TYPES = {"article", "docs", "page"}

@@ -28,11 +28,12 @@ class CollectionSpec:
 
 
 COMMON_KEYWORDS = ("item_id", "item_type", "saved_by")
+_SUFFIX = os.environ.get("QDRANT_COLLECTION_SUFFIX", "")
 
 COLLECTIONS = (
-    CollectionSpec("chunks_v1", "text", 384, TEXT_MODEL, COMMON_KEYWORDS + ("kind",), True),
-    CollectionSpec("images_v1", "image", 768, IMAGE_MODEL, COMMON_KEYWORDS + ("kind",), False),
-    CollectionSpec("items_v1", "text", 384, TEXT_MODEL, COMMON_KEYWORDS, False),
+    CollectionSpec(f"chunks_v1{_SUFFIX}", "text", 384, TEXT_MODEL, COMMON_KEYWORDS + ("kind",), True),
+    CollectionSpec(f"images_v1{_SUFFIX}", "image", 768, IMAGE_MODEL, COMMON_KEYWORDS + ("kind",), False),
+    CollectionSpec(f"items_v1{_SUFFIX}", "text", 384, TEXT_MODEL, COMMON_KEYWORDS, False),
 )
 
 
@@ -87,7 +88,7 @@ def ensure_indexes(client: QdrantClient) -> list[str]:
             continue
         have = set(client.get_collection(spec.name).payload_schema)
         wanted = dict(EXTRA_INDEXES)
-        if spec.name == "chunks_v1":
+        if spec.name == f"chunks_v1{_SUFFIX}":
             wanted["speaker"] = models.PayloadSchemaType.KEYWORD
         for field, kind in wanted.items():
             if field not in have:

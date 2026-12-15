@@ -6,6 +6,9 @@ so ingestion and search always use the same models and the same normalisation.
 
 from __future__ import annotations
 
+import hashlib
+import os
+import re
 import sys
 from typing import Literal, Protocol
 
@@ -87,3 +90,53 @@ class FastEmbedEmbedder:
         if vecs.shape[1] != DIMS["image_text"]:
             raise RuntimeError("image: unexpected vector size")
         return vecs.tolist()
+
+
+class HashEmbedder:
+    """Deterministic stand-in for the real models: feature hashing of word tokens (no downloads).
+
+    For local development and automated tests only, where the model files cannot be fetched. Texts that
+    share words get similar vectors, so search, filters, time queries and tenant checks can be tested end
+    to end; it says nothing about real recall quality (docs/18 section 5). Enabled with
+    EMBEDDINGS_PROVIDER=hash; refused when HYPERMIND_ENV=production.
+    """
+
+    models = {"text": "hash-384", "image_text": "hash-768"}
+
+    def __init__(self) -> None:
+        if os.environ.get("HYPERMIND_ENV", "").lower() == "production":
+            raise RuntimeError("EMBEDDINGS_PROVIDER=hash is for development and tests only")
+
+    @staticmethod
+    def _vec(text: str, dims: int) -> list[float]:
+        v = np.zeros(dims, dtype=np.float32)
+        tokens = re.findall(r"\w+", text.lower()) or ["_empty_"]
+        for tok in tokens:
+            h = int.from_bytes(hashlib.blake2b(tok.encode(), digest_size=8).digest(), "big")
+            v[h % dims] += 1.0 if (h >> 63) & 1 else -1.0
+        return v.tolist()
+
+    def embed_queries(self, texts: list[str], kinds: list[Kind]) -> dict[str, list[list[float]]]:
+        return {k: l2_normalize(np.array([self._vec(t, DIMS[k]) for t in texts])).tolist() for k in set(kinds)}
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        return l2_normalize(np.array([self._vec(t, DIMS["text"]) for t in texts])).tolist()
+
+    def embed_images(self, paths: list[str]) -> list[list[float]]:
+        if not paths:
+            return []
+        # Images hash by file content, so identical frames match and nothing else does.
+        out = []
+        for p in paths:
+            with open(p, "rb") as f:
+                out.append(self._vec(hashlib.sha256(f.read()).hexdigest(), DIMS["image_text"]))
+        return l2_normalize(np.array(out)).tolist()
+
+
+def make_embedder() -> Embedder:
+    """The real models by default; the hash stand-in only when asked for."""
+    if os.environ.get("EMBEDDINGS_PROVIDER", "").lower() == "hash":
+        return HashEmbedder()
+    return FastEmbedEmbedder()

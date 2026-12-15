@@ -163,12 +163,12 @@ def main() -> None:
     import uvicorn
     from qdrant_client import QdrantClient
 
-    from hypermind_worker.embeddings import FastEmbedEmbedder
+    from hypermind_worker.embeddings import make_embedder
     from hypermind_worker.jobs import run_forever
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     internal_key = os.environ.get("INTERNAL_KEY", "")
-    embedder = FastEmbedEmbedder()  # loaded once, shared by the HTTP app and the job loop
+    embedder = make_embedder()  # loaded once, shared by the HTTP app and the job loop
     app = create_app(internal_key, lambda: embedder)
 
     stop = threading.Event()

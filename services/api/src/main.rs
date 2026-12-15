@@ -197,7 +197,7 @@ async fn readyz(State(st): State<AppState>) -> StatusCode {
         Ok(Ok(_))
     );
     let qd = matches!(
-        tokio::time::timeout(limit, st.qdrant.collection_exists(search::CHUNKS)).await,
+        tokio::time::timeout(limit, st.qdrant.collection_exists(search::chunks())).await,
         Ok(Ok(true))
     );
     let wk = tokio::time::timeout(limit, st.worker.healthy())

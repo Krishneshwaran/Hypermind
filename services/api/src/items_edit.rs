@@ -428,7 +428,7 @@ pub async fn similar(
     let res = st
         .qdrant
         .query(
-            QueryPointsBuilder::new(search::ITEMS)
+            QueryPointsBuilder::new(search::items())
                 .query(QQuery::new_nearest(VectorInput::new_id(id.to_string())))
                 .using("text")
                 .filter(filter)

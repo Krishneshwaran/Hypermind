@@ -24,7 +24,7 @@ from qdrant_client import QdrantClient, models
 
 log = logging.getLogger("hypermind.map")
 
-ITEMS = "items_v1"
+ITEMS = "items_v1" + os.environ.get("QDRANT_COLLECTION_SUFFIX", "")
 # First run after N ready items. Doc 10 said 20; lowered to 5 on 2026-12-03 so small teams (and the
 # demo) get a map early. Full rerun when ready items exceed the last run by 20 %.
 MIN_ITEMS = int(os.environ.get("MAP_MIN_ITEMS", "5"))

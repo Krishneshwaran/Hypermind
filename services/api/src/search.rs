@@ -22,9 +22,26 @@ use crate::{
     items::{ItemSummary, load_summaries},
 };
 
-pub const CHUNKS: &str = "chunks_v1";
-pub const IMAGES: &str = "images_v1";
-pub const ITEMS: &str = "items_v1";
+/// Qdrant collection names. `QDRANT_COLLECTION_SUFFIX` lets dev, staging and test environments share one
+/// cluster without touching each other's data (docs/18 section 8.6).
+fn collection(base: &str) -> &'static str {
+    static SUFFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let suffix = SUFFIX.get_or_init(|| std::env::var("QDRANT_COLLECTION_SUFFIX").unwrap_or_default());
+    // Leaked once per name: three short strings for the life of the process.
+    Box::leak(format!("{base}{suffix}").into_boxed_str())
+}
+pub fn chunks() -> &'static str {
+    static V: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    V.get_or_init(|| collection("chunks_v1"))
+}
+pub fn images() -> &'static str {
+    static V: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    V.get_or_init(|| collection("images_v1"))
+}
+pub fn items() -> &'static str {
+    static V: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    V.get_or_init(|| collection("items_v1"))
+}
 pub const ITEM_TYPES: &[&str] = &[
     "reel",
     "video",
@@ -335,7 +352,7 @@ pub async fn search_core(
                         Some(m) => dense.score_threshold(m),
                         None => dense,
                     };
-                    let b = QueryPointsBuilder::new(CHUNKS).add_prefetch(dense);
+                    let b = QueryPointsBuilder::new(chunks()).add_prefetch(dense);
                     if sq.keyword {
                         b.add_prefetch(
                             PrefetchQueryBuilder::default()
@@ -368,7 +385,7 @@ pub async fn search_core(
         let res = st
             .qdrant
             .query(
-                QueryPointsBuilder::new(IMAGES)
+                QueryPointsBuilder::new(images())
                     .query(v)
                     .using("image")
                     .filter(filter.clone())

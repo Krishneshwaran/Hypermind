@@ -55,3 +55,6 @@ Thumbs.db
 # Local scratch scripts
 *.tmp.ts
 *.tmp.py
+
+# Local dev stack data (tools/local-stack.sh)
+.local/
