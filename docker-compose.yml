@@ -1,0 +1,48 @@
+# The whole product on one machine (small deployments, staging, or trying it out):  docker compose up --build
+# Copy .env.example to .env first. Postgres and Qdrant are included here; for production use managed ones (Neon, Qdrant
+# Cloud) and delete those two services. Not run in the sandbox (no container runtime); the services mirror the commands
+# in tools/local-stack.sh, which is what was tested.
+name: hypermind
+services:
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: hm, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}", POSTGRES_DB: hypermind }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U hm -d hypermind"], interval: 5s, retries: 20 }
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    environment: { QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY:?set QDRANT_API_KEY}" }
+    volumes: [qdrantdata:/qdrant/storage]
+  migrate:
+    image: oven/bun:1
+    working_dir: /repo
+    volumes: [".:/repo:ro"]
+    environment: { DATABASE_URL: "postgresql://hm:${POSTGRES_PASSWORD}@postgres:5432/hypermind" }
+    command: ["bun", "tools/migrate.ts"]
+    depends_on: { postgres: { condition: service_healthy } }
+  worker:
+    build: { context: ., dockerfile: services/worker/Dockerfile }
+    env_file: .env
+    environment:
+      DATABASE_URL: "postgresql://hm:${POSTGRES_PASSWORD}@postgres:5432/hypermind"
+      QDRANT_URL: http://qdrant:6333
+    volumes: [models:/models]
+    depends_on: { migrate: { condition: service_completed_successfully }, qdrant: { condition: service_started } }
+    restart: unless-stopped
+  api:
+    build: { context: ., dockerfile: services/api/Dockerfile }
+    env_file: .env
+    environment:
+      DATABASE_URL: "postgresql://hm:${POSTGRES_PASSWORD}@postgres:5432/hypermind"
+      QDRANT_URL: http://qdrant:6333
+      WORKER_URL: http://worker:8081
+      TRUST_PROXY: "1"
+    depends_on: { migrate: { condition: service_completed_successfully }, worker: { condition: service_started } }
+    restart: unless-stopped
+  web:
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    environment: { API_UPSTREAM: "http://api:8080" }
+    ports: ["8080:80"]
+    depends_on: [api]
+    restart: unless-stopped
+volumes: { pgdata: {}, qdrantdata: {}, models: {} }

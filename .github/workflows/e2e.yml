@@ -1,0 +1,65 @@
+name: e2e
+# Runs the end-to-end suites (tools/e2e/run_all.sh) against a real stack: Postgres, Qdrant, an S3 stand-in, the worker
+# (with the deterministic embedder, no model downloads) and the API. Written to mirror the sandbox setup that passed all
+# six suites; it has not been run on GitHub yet, so expect a first-run fix or two.
+on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: hm, POSTGRES_PASSWORD: hm_local_dev, POSTGRES_DB: hypermind }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U hm" --health-interval 5s --health-timeout 5s --health-retries 20
+      qdrant:
+        image: qdrant/qdrant:v1.20.0
+        env: { QDRANT__SERVICE__API_KEY: localdevkey }
+        ports: ["6333:6333", "6334:6334"]
+    env:
+      DATABASE_URL: postgresql://hm:hm_local_dev@127.0.0.1:5432/hypermind
+      QDRANT_URL: http://127.0.0.1:6333
+      QDRANT_API_KEY: localdevkey
+      INTERNAL_KEY: ci-internal-key-0123456789abcdef0123456789abcdef
+      WORKER_URL: http://127.0.0.1:8081
+      EMBEDDINGS_PROVIDER: hash
+      HYPERMIND_DEV_AUTH: "0"
+      STORAGE_ENDPOINT: http://127.0.0.1:5055
+      STORAGE_BUCKET: hm-local
+      STORAGE_ACCESS_KEY_ID: local
+      STORAGE_SECRET_ACCESS_KEY: localsecret
+      TRANSCRIBE_PROVIDER: whisper
+      HM_EMAIL: ci@example.com
+      HM_PASSWORD: ci-password-for-e2e-runs
+      HM_LOG_DIR: ${{ runner.temp }}
+      PGPASSWORD: hm_local_dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: services/api }
+      - uses: astral-sh/setup-uv@v5
+      - uses: oven-sh/setup-bun@v2
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - run: cargo build
+        working-directory: services/api
+      - run: uv sync && uvx --from "moto[server]" moto_server -p 5055 &
+        working-directory: services/worker
+      - run: |
+          sleep 15
+          uv run python -c "import boto3; boto3.client('s3', endpoint_url='http://127.0.0.1:5055', aws_access_key_id='local', aws_secret_access_key='localsecret', region_name='us-east-1').create_bucket(Bucket='hm-local')"
+          bun tools/migrate.ts
+          uv run python -m hypermind_worker.qdrant_setup
+          (nohup uv run hypermind-worker > "$RUNNER_TEMP/worker.log" 2>&1 &)
+          sleep 10
+          HM_PASSWORD="$HM_PASSWORD" bun tools/create-user.ts "$HM_EMAIL" "CI" --team "CI team" || true
+        working-directory: services/worker
+        env: { HM_PASSWORD: ci-password-for-e2e-runs }
+      - run: pip install pyyaml pillow
+      - run: tools/e2e/run_all.sh
+      - if: failure()
+        run: tail -n 80 "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/worker.log" || true

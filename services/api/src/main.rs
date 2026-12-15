@@ -14,6 +14,7 @@ mod library;
 mod map;
 mod mailer;
 mod mcp;
+mod metrics;
 mod recall;
 mod schema;
 mod search;
@@ -87,6 +88,7 @@ pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .route("/metrics", get(metrics::scrape))
         .route("/v1/auth/login", post(sessions::login))
         .route("/v1/auth/logout", post(sessions::logout))
         .route("/v1/auth/signup", post(authflows::signup))
@@ -178,6 +180,7 @@ pub fn app(state: AppState) -> Router {
         .layer(extension_cors())
         // Safe defaults for every response (the API serves JSON and event streams, never pages): no sniffing, no
         // framing, no referrers, no caching of account data; HSTS in production (docs/18 section 10).
+        .layer(axum::middleware::from_fn(metrics::track))
         .layer(set_header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(set_header(axum::http::header::X_FRAME_OPTIONS, "DENY"))
         .layer(set_header(axum::http::header::REFERRER_POLICY, "no-referrer"))

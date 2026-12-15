@@ -1,0 +1,29 @@
+# Rendered by the nginx image with ${API_UPSTREAM} (for example http://api:8080).
+server {
+  listen 80;
+  root /usr/share/nginx/html;
+  index index.html;
+
+  add_header X-Content-Type-Options nosniff always;
+  add_header X-Frame-Options DENY always;
+  add_header Referrer-Policy no-referrer always;
+  add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" always;
+
+  location /v1/ {
+    proxy_pass ${API_UPSTREAM};
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;      # the API reads it only when TRUST_PROXY=1
+    proxy_set_header X-Forwarded-Proto $scheme;
+    client_max_body_size 110m;                           # uploads: 100 MB media + overhead
+    proxy_read_timeout 3600s;                            # server-sent events stay open
+    proxy_buffering off;
+  }
+  location /mcp {
+    proxy_pass ${API_UPSTREAM};
+    proxy_set_header Host $host;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+  }
+  location /assets/ { expires 1y; add_header Cache-Control "public, immutable"; }
+  location / { try_files $uri /index.html; add_header Cache-Control "no-cache"; }
+}
