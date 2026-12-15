@@ -105,7 +105,8 @@ pub async fn update(
     {
         return Err(ApiError::invalid("title must be 1-300 characters"));
     }
-    let time_edit = b.occurred_at.is_some() || b.occurred_precision.is_some() || b.time_zone.is_some();
+    let time_edit =
+        b.occurred_at.is_some() || b.occurred_precision.is_some() || b.time_zone.is_some();
     let time = if time_edit {
         schema::require(&st, 9).await?;
         if b.occurred_at.is_none() && b.occurred_precision.is_none() && b.time_zone.is_none() {

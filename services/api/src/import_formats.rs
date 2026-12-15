@@ -23,7 +23,17 @@ pub struct Found {
 const MAX_FOUND: usize = 5000;
 const LINK_KEYS: [&str; 6] = ["url", "uri", "href", "titleUrl", "link", "URL"];
 const TIME_KEYS: [&str; 11] = [
-    "time", "date_added", "dateAdded", "created", "created_at", "timestamp", "added_at", "time_added", "added", "saved_at", "date",
+    "time",
+    "date_added",
+    "dateAdded",
+    "created",
+    "created_at",
+    "timestamp",
+    "added_at",
+    "time_added",
+    "added",
+    "saved_at",
+    "date",
 ];
 
 /// A time from a number or a string, in any of the units these exports use. `None` for placeholders and nonsense.
@@ -75,12 +85,25 @@ fn walk_json(v: &Value, out: &mut Vec<Found>) {
     match v {
         Value::Array(a) => a.iter().for_each(|x| walk_json(x, out)),
         Value::Object(o) => {
-            let url = LINK_KEYS.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).filter(|u| is_http(u));
+            let url = LINK_KEYS
+                .iter()
+                .find_map(|k| o.get(*k).and_then(Value::as_str))
+                .filter(|u| is_http(u));
             if let Some(u) = url {
-                let when = TIME_KEYS.iter().find_map(|k| o.get(*k).and_then(parse_time));
+                let when = TIME_KEYS
+                    .iter()
+                    .find_map(|k| o.get(*k).and_then(parse_time));
                 // Watch history records the moment of watching; everything else records when it was saved.
-                let precision = if o.contains_key("titleUrl") { "minute" } else { "estimated" };
-                out.push(Found { url: u.to_string(), when, precision });
+                let precision = if o.contains_key("titleUrl") {
+                    "minute"
+                } else {
+                    "estimated"
+                };
+                out.push(Found {
+                    url: u.to_string(),
+                    when,
+                    precision,
+                });
             } else {
                 o.values().for_each(|x| walk_json(x, out));
             }
@@ -124,11 +147,27 @@ fn csv_rows(text: &str) -> Vec<Vec<String>> {
 /// CSV with a `url` column (Pocket: `time_added`; Raindrop: `created`; others: a date-like column).
 fn parse_csv(text: &str) -> Option<Vec<Found>> {
     let rows = csv_rows(text.trim_start_matches('\u{feff}'));
-    let header: Vec<String> = rows.first()?.iter().map(|h| h.trim().to_lowercase()).collect();
-    let url_col = header.iter().position(|h| h == "url" || h == "link" || h == "href")?;
-    let time_col = ["time_added", "created", "created_at", "date_added", "added", "date", "timestamp", "saved_at", "time"]
+    let header: Vec<String> = rows
+        .first()?
         .iter()
-        .find_map(|k| header.iter().position(|h| h == k));
+        .map(|h| h.trim().to_lowercase())
+        .collect();
+    let url_col = header
+        .iter()
+        .position(|h| h == "url" || h == "link" || h == "href")?;
+    let time_col = [
+        "time_added",
+        "created",
+        "created_at",
+        "date_added",
+        "added",
+        "date",
+        "timestamp",
+        "saved_at",
+        "time",
+    ]
+    .iter()
+    .find_map(|k| header.iter().position(|h| h == k));
     Some(
         rows[1..]
             .iter()
@@ -136,7 +175,9 @@ fn parse_csv(text: &str) -> Option<Vec<Found>> {
                 let url = r.get(url_col)?.trim();
                 is_http(url).then(|| Found {
                     url: url.to_string(),
-                    when: time_col.and_then(|c| r.get(c)).and_then(|t| parse_time(&Value::String(t.to_string()))),
+                    when: time_col
+                        .and_then(|c| r.get(c))
+                        .and_then(|t| parse_time(&Value::String(t.to_string()))),
                     precision: "estimated",
                 })
             })
@@ -156,13 +197,24 @@ pub fn parse_any(content: &str) -> Vec<Found> {
         let dates = crate::library::find_bookmark_dates(trimmed);
         found = crate::library::find_urls(trimmed)
             .into_iter()
-            .map(|url| Found { when: dates.get(&url).copied(), url, precision: "estimated" })
+            .map(|url| Found {
+                when: dates.get(&url).copied(),
+                url,
+                precision: "estimated",
+            })
             .collect();
     } else if let Some(c) = parse_csv(trimmed) {
         found = c;
     }
     if found.is_empty() {
-        found = crate::library::find_urls(content).into_iter().map(|url| Found { url, when: None, precision: "estimated" }).collect();
+        found = crate::library::find_urls(content)
+            .into_iter()
+            .map(|url| Found {
+                url,
+                when: None,
+                precision: "estimated",
+            })
+            .collect();
     }
     // One entry per link: the earliest time wins (a page watched many times is first seen at its first watch).
     let mut best: HashMap<String, usize> = HashMap::new();
@@ -200,11 +252,30 @@ mod tests {
 
     #[test]
     fn time_units() {
-        assert_eq!(parse_time(&json!(1676268600)), ts("2023-02-13T06:10:00Z"), "unix seconds");
-        assert_eq!(parse_time(&json!(1676268600000u64)), ts("2023-02-13T06:10:00Z"), "milliseconds");
-        assert_eq!(parse_time(&json!(1676268600000000u64)), ts("2023-02-13T06:10:00Z"), "microseconds (Firefox)");
-        assert_eq!(parse_time(&json!("13320742200000000")), ts("2023-02-13T06:10:00Z"), "Chrome: microseconds since 1601");
-        assert_eq!(parse_time(&json!("2023-02-13T10:00:00.123Z")), ts("2023-02-13T10:00:00Z").map(|t| t + chrono::Duration::milliseconds(123)));
+        assert_eq!(
+            parse_time(&json!(1676268600)),
+            ts("2023-02-13T06:10:00Z"),
+            "unix seconds"
+        );
+        assert_eq!(
+            parse_time(&json!(1676268600000u64)),
+            ts("2023-02-13T06:10:00Z"),
+            "milliseconds"
+        );
+        assert_eq!(
+            parse_time(&json!(1676268600000000u64)),
+            ts("2023-02-13T06:10:00Z"),
+            "microseconds (Firefox)"
+        );
+        assert_eq!(
+            parse_time(&json!("13320742200000000")),
+            ts("2023-02-13T06:10:00Z"),
+            "Chrome: microseconds since 1601"
+        );
+        assert_eq!(
+            parse_time(&json!("2023-02-13T10:00:00.123Z")),
+            ts("2023-02-13T10:00:00Z").map(|t| t + chrono::Duration::milliseconds(123))
+        );
         assert_eq!(parse_time(&json!("2023-02-13")), ts("2023-02-13T12:00:00Z"));
         assert_eq!(parse_time(&json!(0)), None, "placeholder");
         assert_eq!(parse_time(&json!("0")), None);
@@ -217,8 +288,16 @@ mod tests {
                     {"title":"Watched a post","time":"2023-02-14T10:00:00Z"},
                     {"title":"Watched Rust in 100 seconds","titleUrl":"https://www.youtube.com/watch?v=abc","time":"2022-01-01T10:00:00Z"}]"#;
         let f = parse_any(j);
-        assert_eq!(f.len(), 1, "a post without a link is skipped; a repeat is one item");
-        assert_eq!(f[0].when, ts("2022-01-01T10:00:00Z"), "the first watch wins");
+        assert_eq!(
+            f.len(),
+            1,
+            "a post without a link is skipped; a repeat is one item"
+        );
+        assert_eq!(
+            f[0].when,
+            ts("2022-01-01T10:00:00Z"),
+            "the first watch wins"
+        );
         assert_eq!(f[0].precision, "minute");
     }
 
@@ -228,7 +307,14 @@ mod tests {
                     {"title":"other","string_map_data":{"Saved on":{"href":"https://www.instagram.com/p/BBB/","timestamp":1600000000}}}]}"#;
         let f = parse_any(j);
         assert_eq!(f.len(), 2);
-        assert_eq!(f[0], Found { url: "https://www.instagram.com/reel/AAA/".into(), when: ts("2023-02-13T06:10:00Z"), precision: "estimated" });
+        assert_eq!(
+            f[0],
+            Found {
+                url: "https://www.instagram.com/reel/AAA/".into(),
+                when: ts("2023-02-13T06:10:00Z"),
+                precision: "estimated"
+            }
+        );
         assert_eq!(f[1].when, ts("2020-09-13T12:26:40Z"));
     }
 
@@ -242,7 +328,11 @@ mod tests {
         assert_eq!(f[1].when, None, "zero date is unknown");
         let firefox = r#"{"children":[{"title":"A","uri":"https://a.example/","dateAdded":1676268600000000},{"uri":"place:sort=8","dateAdded":1}]}"#;
         let f = parse_any(firefox);
-        assert_eq!((f.len(), f[0].when), (1, ts("2023-02-13T06:10:00Z")), "place: links are not web pages");
+        assert_eq!(
+            (f.len(), f[0].when),
+            (1, ts("2023-02-13T06:10:00Z")),
+            "place: links are not web pages"
+        );
     }
 
     #[test]
@@ -252,16 +342,28 @@ mod tests {
         assert_eq!((f.len(), f[0].when), (2, ts("2023-02-13T06:10:00Z")));
         let raindrop = "title,note,excerpt,url,folder,tags,created,cover,highlights,favorite\nA,\"line1\nline2\",,https://r.example/a,Unsorted,,2023-02-13T06:10:00.000Z,,,false\n";
         let f = parse_any(raindrop);
-        assert_eq!((f.len(), f[0].url.as_str(), f[0].when), (1, "https://r.example/a", ts("2023-02-13T06:10:00Z")), "newline inside quotes stays in one record");
+        assert_eq!(
+            (f.len(), f[0].url.as_str(), f[0].when),
+            (1, "https://r.example/a", ts("2023-02-13T06:10:00Z")),
+            "newline inside quotes stays in one record"
+        );
     }
 
     #[test]
     fn netscape_html_and_plain_lists() {
         let html = r#"<DL><DT><A HREF="https://n.example/a" ADD_DATE="1676268600">A</A><DT><A HREF="https://n.example/b">B</A></DL>"#;
         let f = parse_any(html);
-        assert_eq!((f.len(), f[0].when, f[1].when), (2, ts("2023-02-13T06:10:00Z"), None));
-        let f = parse_any("read these:\nhttps://p.example/1\nhttps://p.example/2 and https://p.example/1\n");
-        assert_eq!(f.iter().map(|x| x.url.as_str()).collect::<Vec<_>>(), vec!["https://p.example/1", "https://p.example/2"]);
+        assert_eq!(
+            (f.len(), f[0].when, f[1].when),
+            (2, ts("2023-02-13T06:10:00Z"), None)
+        );
+        let f = parse_any(
+            "read these:\nhttps://p.example/1\nhttps://p.example/2 and https://p.example/1\n",
+        );
+        assert_eq!(
+            f.iter().map(|x| x.url.as_str()).collect::<Vec<_>>(),
+            vec!["https://p.example/1", "https://p.example/2"]
+        );
         assert!(parse_any("nothing here").is_empty());
         assert!(parse_any("{not json at all").is_empty());
     }

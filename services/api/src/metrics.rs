@@ -26,15 +26,27 @@ static LAT_COUNT: AtomicU64 = AtomicU64::new(0);
 // Latency buckets in milliseconds (cumulative counts are computed when scraping).
 const BUCKETS_MS: [u64; 8] = [10, 25, 50, 100, 250, 500, 1000, 5000];
 static LAT_BUCKET: [AtomicU64; 9] = [
-    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
-    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 /// Middleware: counts every response by class and records its latency. Health checks and the scrape itself are skipped.
 pub async fn track(req: Request, next: Next) -> Response {
     START.get_or_init(Instant::now);
-    let skip = matches!(req.extensions().get::<MatchedPath>().map(MatchedPath::as_str), Some("/metrics" | "/healthz" | "/readyz"));
+    let skip = matches!(
+        req.extensions()
+            .get::<MatchedPath>()
+            .map(MatchedPath::as_str),
+        Some("/metrics" | "/healthz" | "/readyz")
+    );
     let t0 = Instant::now();
     let res = next.run(req).await;
     if !skip {
@@ -47,7 +59,11 @@ pub async fn track(req: Request, next: Next) -> Response {
         let ms = t0.elapsed().as_millis() as u64;
         LAT_MS_SUM.fetch_add(ms, Ordering::Relaxed);
         LAT_COUNT.fetch_add(1, Ordering::Relaxed);
-        LAT_BUCKET[BUCKETS_MS.iter().position(|b| ms <= *b).unwrap_or(BUCKETS_MS.len())].fetch_add(1, Ordering::Relaxed);
+        LAT_BUCKET[BUCKETS_MS
+            .iter()
+            .position(|b| ms <= *b)
+            .unwrap_or(BUCKETS_MS.len())]
+        .fetch_add(1, Ordering::Relaxed);
     }
     res
 }
@@ -58,30 +74,74 @@ fn gauge(out: &mut String, name: &str, help: &str) {
 
 /// `GET /metrics`
 pub async fn scrape(State(st): State<AppState>, headers: axum::http::HeaderMap) -> Response {
-    let Ok(token) = std::env::var("METRICS_TOKEN") else { return StatusCode::NOT_FOUND.into_response() };
+    let Ok(token) = std::env::var("METRICS_TOKEN") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let given = crate::sessions::bearer(&headers).unwrap_or("");
     if token.is_empty() || !crate::auth::constant_time_eq(given.as_bytes(), token.as_bytes()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let mut o = String::new();
-    let _ = writeln!(o, "# HELP hypermind_http_requests_total Responses by status class.\n# TYPE hypermind_http_requests_total counter");
-    for (class, c) in [("2xx", &REQ_2XX), ("3xx", &REQ_3XX), ("4xx", &REQ_4XX), ("5xx", &REQ_5XX)] {
-        let _ = writeln!(o, "hypermind_http_requests_total{{class=\"{class}\"}} {}", c.load(Ordering::Relaxed));
+    let _ = writeln!(
+        o,
+        "# HELP hypermind_http_requests_total Responses by status class.\n# TYPE hypermind_http_requests_total counter"
+    );
+    for (class, c) in [
+        ("2xx", &REQ_2XX),
+        ("3xx", &REQ_3XX),
+        ("4xx", &REQ_4XX),
+        ("5xx", &REQ_5XX),
+    ] {
+        let _ = writeln!(
+            o,
+            "hypermind_http_requests_total{{class=\"{class}\"}} {}",
+            c.load(Ordering::Relaxed)
+        );
     }
-    let _ = writeln!(o, "# HELP hypermind_http_request_duration_seconds Request latency.\n# TYPE hypermind_http_request_duration_seconds histogram");
+    let _ = writeln!(
+        o,
+        "# HELP hypermind_http_request_duration_seconds Request latency.\n# TYPE hypermind_http_request_duration_seconds histogram"
+    );
     let mut cum = 0;
     for (i, b) in BUCKETS_MS.iter().enumerate() {
         cum += LAT_BUCKET[i].load(Ordering::Relaxed);
-        let _ = writeln!(o, "hypermind_http_request_duration_seconds_bucket{{le=\"{}\"}} {cum}", *b as f64 / 1000.0);
+        let _ = writeln!(
+            o,
+            "hypermind_http_request_duration_seconds_bucket{{le=\"{}\"}} {cum}",
+            *b as f64 / 1000.0
+        );
     }
     cum += LAT_BUCKET[BUCKETS_MS.len()].load(Ordering::Relaxed);
-    let _ = writeln!(o, "hypermind_http_request_duration_seconds_bucket{{le=\"+Inf\"}} {cum}");
-    let _ = writeln!(o, "hypermind_http_request_duration_seconds_sum {}", LAT_MS_SUM.load(Ordering::Relaxed) as f64 / 1000.0);
-    let _ = writeln!(o, "hypermind_http_request_duration_seconds_count {}", LAT_COUNT.load(Ordering::Relaxed));
-    gauge(&mut o, "hypermind_uptime_seconds", "Seconds since the first request.");
-    let _ = writeln!(o, "hypermind_uptime_seconds {}", START.get().map_or(0, |s| s.elapsed().as_secs()));
+    let _ = writeln!(
+        o,
+        "hypermind_http_request_duration_seconds_bucket{{le=\"+Inf\"}} {cum}"
+    );
+    let _ = writeln!(
+        o,
+        "hypermind_http_request_duration_seconds_sum {}",
+        LAT_MS_SUM.load(Ordering::Relaxed) as f64 / 1000.0
+    );
+    let _ = writeln!(
+        o,
+        "hypermind_http_request_duration_seconds_count {}",
+        LAT_COUNT.load(Ordering::Relaxed)
+    );
+    gauge(
+        &mut o,
+        "hypermind_uptime_seconds",
+        "Seconds since the first request.",
+    );
+    let _ = writeln!(
+        o,
+        "hypermind_uptime_seconds {}",
+        START.get().map_or(0, |s| s.elapsed().as_secs())
+    );
 
-    if let Ok(rows) = sqlx::query_as::<_, (String, i64)>("SELECT status::text, count(*) FROM items GROUP BY 1").fetch_all(&st.db).await {
+    if let Ok(rows) =
+        sqlx::query_as::<_, (String, i64)>("SELECT status::text, count(*) FROM items GROUP BY 1")
+            .fetch_all(&st.db)
+            .await
+    {
         gauge(&mut o, "hypermind_items", "Items by processing status.");
         for (s, n) in rows {
             let _ = writeln!(o, "hypermind_items{{status=\"{s}\"}} {n}");
@@ -100,16 +160,30 @@ pub async fn scrape(State(st): State<AppState>, headers: axum::http::HeaderMap) 
         gauge(&mut o, "hypermind_items_failed_24h", "Items that failed in the last 24 hours.");
         let _ = writeln!(o, "hypermind_items_failed_24h {n}");
     }
-    if let Ok((n,)) = sqlx::query_as::<_, (i64,)>("SELECT count(*) FROM users").fetch_one(&st.db).await {
+    if let Ok((n,)) = sqlx::query_as::<_, (i64,)>("SELECT count(*) FROM users")
+        .fetch_one(&st.db)
+        .await
+    {
         gauge(&mut o, "hypermind_users", "Registered accounts.");
         let _ = writeln!(o, "hypermind_users {n}");
     }
-    if crate::schema::level(&st).await.is_ok_and(|l| l >= 12) {
-        if let Ok(rows) = sqlx::query_as::<_, (String, String, i64)>("SELECT plan_id, status, count(*) FROM subscriptions GROUP BY 1, 2").fetch_all(&st.db).await {
-            gauge(&mut o, "hypermind_subscriptions", "Subscriptions by plan and status.");
-            for (p, s, n) in rows {
-                let _ = writeln!(o, "hypermind_subscriptions{{plan=\"{p}\",status=\"{s}\"}} {n}");
-            }
+    if crate::schema::level(&st).await.is_ok_and(|l| l >= 12)
+        && let Ok(rows) = sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT plan_id, status, count(*) FROM subscriptions GROUP BY 1, 2",
+        )
+        .fetch_all(&st.db)
+        .await
+    {
+        gauge(
+            &mut o,
+            "hypermind_subscriptions",
+            "Subscriptions by plan and status.",
+        );
+        for (p, s, n) in rows {
+            let _ = writeln!(
+                o,
+                "hypermind_subscriptions{{plan=\"{p}\",status=\"{s}\"}} {n}"
+            );
         }
     }
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], o).into_response()

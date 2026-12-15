@@ -2,10 +2,11 @@
 //!
 //! A person remembers a picture, a rough time and a kind of thing, not the words. This module reads those clues
 //! out of the question, then ranks with all of them together:
-//!   * meaning + keywords (the normal hybrid search),
-//!   * what the frames look like (dark screen, red background, countdown ... from migration 0010),
-//!   * when it was seen (a soft time hint that never hides anything),
-//!   * what kind of item it is (a soft hint: "reel", "screenshot", ...).
+//! - meaning + keywords (the normal hybrid search),
+//! - what the frames look like (dark screen, red background, countdown ... from migration 0010),
+//! - when it was seen (a soft time hint that never hides anything),
+//! - what kind of item it is (a soft hint: "reel", "screenshot", ...).
+//!
 //! Every result says why it matched, so the person can tell a good guess from a lucky one.
 //!
 //! The visual tag names are a contract with the worker (`services/worker/src/hypermind_worker/visual.py`).
@@ -48,7 +49,18 @@ pub struct Hints {
 }
 
 const MONTHS: [&str; 12] = [
-    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
 ];
 const COLOURS: [(&str, &str); 8] = [
     ("red", "colour_red"),
@@ -60,12 +72,23 @@ const COLOURS: [(&str, &str); 8] = [
     ("violet", "colour_purple"),
     ("pink", "colour_pink"),
 ];
-const SCREENISH: [&str; 7] = ["screen", "background", "slide", "frame", "page", "card", "backdrop"];
+const SCREENISH: [&str; 7] = [
+    "screen",
+    "background",
+    "slide",
+    "frame",
+    "page",
+    "card",
+    "backdrop",
+];
 const PREPOSITIONS: [&str; 7] = ["in", "on", "around", "during", "from", "about", "early"];
 
 fn tokens(q: &str) -> Vec<String> {
     q.split_whitespace()
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
         .filter(|w| !w.is_empty())
         .collect()
 }
@@ -99,21 +122,33 @@ fn month_of(w: &str) -> Option<u32> {
 }
 
 fn at_noon(y: i32, m: u32, d: u32) -> Option<DateTime<Utc>> {
-    NaiveDate::from_ymd_opt(y, m, d)?.and_hms_opt(12, 0, 0).map(|n| Utc.from_utc_datetime(&n))
+    NaiveDate::from_ymd_opt(y, m, d)?
+        .and_hms_opt(12, 0, 0)
+        .map(|n| Utc.from_utc_datetime(&n))
 }
 
 fn year_of(w: &str) -> Option<i32> {
-    w.parse::<i32>().ok().filter(|y| (1990..=2100).contains(y) && w.len() == 4)
+    w.parse::<i32>()
+        .ok()
+        .filter(|y| (1990..=2100).contains(y) && w.len() == 4)
 }
 
 /// The most recent occurrence of a month that is not in the future (this month counts).
 fn last_month_occurrence(month: u32, now: DateTime<Utc>) -> i32 {
-    if month <= now.month() { now.year() } else { now.year() - 1 }
+    if month <= now.month() {
+        now.year()
+    } else {
+        now.year() - 1
+    }
 }
 
 /// Reads one time phrase out of the words. Returns the hint and the token range it used.
 fn find_time(t: &[String], now: DateTime<Utc>) -> Option<(TimeHint, std::ops::Range<usize>)> {
-    let hint = |center, spread_days, words: &[String]| TimeHint { center, spread_days, phrase: words.join(" ") };
+    let hint = |center, spread_days, words: &[String]| TimeHint {
+        center,
+        spread_days,
+        phrase: words.join(" "),
+    };
     for i in 0..t.len() {
         let w = t[i].as_str();
         let next = t.get(i + 1).map(String::as_str);
@@ -140,12 +175,21 @@ fn find_time(t: &[String], now: DateTime<Utc>) -> Option<(TimeHint, std::ops::Ra
         // "last week / month / year"
         if matches!(w, "last" | "past") {
             match next {
-                Some("week") => return Some((hint(now - Duration::days(7), 5.0, &t[i..i + 2]), i..i + 2)),
+                Some("week") => {
+                    return Some((hint(now - Duration::days(7), 5.0, &t[i..i + 2]), i..i + 2));
+                }
                 Some("month") => {
-                    let (y, m) = if now.month() == 1 { (now.year() - 1, 12) } else { (now.year(), now.month() - 1) };
+                    let (y, m) = if now.month() == 1 {
+                        (now.year() - 1, 12)
+                    } else {
+                        (now.year(), now.month() - 1)
+                    };
                     return at_noon(y, m, 15).map(|c| (hint(c, 16.0, &t[i..i + 2]), i..i + 2));
                 }
-                Some("year") => return at_noon(now.year() - 1, 7, 1).map(|c| (hint(c, 183.0, &t[i..i + 2]), i..i + 2)),
+                Some("year") => {
+                    return at_noon(now.year() - 1, 7, 1)
+                        .map(|c| (hint(c, 183.0, &t[i..i + 2]), i..i + 2));
+                }
                 _ => {}
             }
         }
@@ -168,7 +212,9 @@ fn find_time(t: &[String], now: DateTime<Utc>) -> Option<(TimeHint, std::ops::Ra
         }
         // "march 2023", "in march", "last march"
         if let Some(m) = month_of(w) {
-            let prep = i > 0 && (PREPOSITIONS.contains(&t[i - 1].as_str()) || matches!(t[i - 1].as_str(), "last" | "this"));
+            let prep = i > 0
+                && (PREPOSITIONS.contains(&t[i - 1].as_str())
+                    || matches!(t[i - 1].as_str(), "last" | "this"));
             let year = next.and_then(year_of);
             if year.is_some() || prep {
                 let y = year.unwrap_or_else(|| last_month_occurrence(m, now));
@@ -181,7 +227,11 @@ fn find_time(t: &[String], now: DateTime<Utc>) -> Option<(TimeHint, std::ops::Ra
         }
         // "in 2022", "2023"
         if let Some(y) = year_of(w) {
-            let start = if i > 0 && PREPOSITIONS.contains(&t[i - 1].as_str()) { i - 1 } else { i };
+            let start = if i > 0 && PREPOSITIONS.contains(&t[i - 1].as_str()) {
+                i - 1
+            } else {
+                i
+            };
             return at_noon(y, 7, 1).map(|c| (hint(c, 183.0, &t[start..=i]), start..i + 1));
         }
     }
@@ -218,22 +268,46 @@ fn find_visual(t: &[String]) -> Vec<&'static str> {
             }
         }
     }
-    for w in ["countdown", "timer", "stopwatch", "clock", "ticking", "count down"] {
+    for w in [
+        "countdown",
+        "timer",
+        "stopwatch",
+        "clock",
+        "ticking",
+        "count down",
+    ] {
         if has_phrase(&joined, w) {
             add("timer");
         }
     }
-    for p in ["big numbers", "large numbers", "huge numbers", "big digits", "digits"] {
+    for p in [
+        "big numbers",
+        "large numbers",
+        "huge numbers",
+        "big digits",
+        "digits",
+    ] {
         if has_phrase(&joined, p) {
             add("numbers_only");
         }
     }
-    for p in ["lots of text", "wall of text", "text heavy", "full of text", "a lot of text"] {
+    for p in [
+        "lots of text",
+        "wall of text",
+        "text heavy",
+        "full of text",
+        "a lot of text",
+    ] {
         if has_phrase(&joined, p) {
             add("text_heavy");
         }
     }
-    for p in ["code on screen", "code on the screen", "code editor", "code snippet on screen"] {
+    for p in [
+        "code on screen",
+        "code on the screen",
+        "code editor",
+        "code snippet on screen",
+    ] {
         if has_phrase(&joined, p) {
             add("code_like");
         }
@@ -279,7 +353,12 @@ pub fn parse(q: &str, now: DateTime<Utc>) -> Hints {
     while t.last().is_some_and(|w| PREPOSITIONS.contains(&w.as_str())) {
         t.pop();
     }
-    Hints { visual: find_visual(&t), types: find_types(&t), time, query: t.join(" ") }
+    Hints {
+        visual: find_visual(&t),
+        types: find_types(&t),
+        time,
+        query: t.join(" "),
+    }
 }
 
 // ------------------------------------------------------------------ ranking
@@ -294,19 +373,79 @@ const W_TIME: f64 = 0.8;
 const W_KIND: f64 = 0.15;
 
 const STOPWORDS: [&str; 40] = [
-    "a", "an", "the", "with", "i", "saw", "seen", "see", "watched", "that", "this", "of", "in", "on", "at", "and",
-    "or", "it", "my", "some", "something", "thing", "one", "remember", "was", "were", "about", "there", "is", "had",
-    "where", "which", "who", "me", "for", "to", "from", "by", "like", "video",
+    "a",
+    "an",
+    "the",
+    "with",
+    "i",
+    "saw",
+    "seen",
+    "see",
+    "watched",
+    "that",
+    "this",
+    "of",
+    "in",
+    "on",
+    "at",
+    "and",
+    "or",
+    "it",
+    "my",
+    "some",
+    "something",
+    "thing",
+    "one",
+    "remember",
+    "was",
+    "were",
+    "about",
+    "there",
+    "is",
+    "had",
+    "where",
+    "which",
+    "who",
+    "me",
+    "for",
+    "to",
+    "from",
+    "by",
+    "like",
+    "video",
 ];
 /// Words that describe the picture, not the topic.
 const PICTURE_WORDS: [&str; 24] = [
-    "black", "dark", "white", "bright", "light", "red", "orange", "yellow", "green", "blue", "purple", "violet", "pink",
-    "screen", "background", "slide", "frame", "page", "card", "backdrop", "countdown", "timer", "clock", "text",
+    "black",
+    "dark",
+    "white",
+    "bright",
+    "light",
+    "red",
+    "orange",
+    "yellow",
+    "green",
+    "blue",
+    "purple",
+    "violet",
+    "pink",
+    "screen",
+    "background",
+    "slide",
+    "frame",
+    "page",
+    "card",
+    "backdrop",
+    "countdown",
+    "timer",
+    "clock",
+    "text",
 ];
 
 /// True if the question has words about the topic itself, beyond picture clues and filler.
 fn has_content_words(q: &str) -> bool {
-    q.split_whitespace().any(|w| !STOPWORDS.contains(&w) && !PICTURE_WORDS.contains(&w))
+    q.split_whitespace()
+        .any(|w| !STOPWORDS.contains(&w) && !PICTURE_WORDS.contains(&w))
 }
 
 #[derive(Serialize)]
@@ -355,7 +494,11 @@ pub async fn recall(
     let use_visual = level >= 10 && !hints.visual.is_empty();
 
     // 1. Meaning + keywords. A question that was only clues ("black screen, 3 months ago") still searches on its words.
-    let text_query = if hints.query.is_empty() { q.to_string() } else { hints.query.clone() };
+    let text_query = if hints.query.is_empty() {
+        q.to_string()
+    } else {
+        hints.query.clone()
+    };
     let pool = (wanted * 4).min(100);
     // A question that is only a time ("3 months ago") has no words to match: go straight to the time lookup below.
     let only_time = hints.query.is_empty() && hints.time.is_some();
@@ -365,7 +508,14 @@ pub async fn recall(
         search_core(
             &st,
             ctx.team_id,
-            &SearchQuery { q: text_query, text: true, image: true, limit: pool, keyword: true, ..Default::default() },
+            &SearchQuery {
+                q: text_query,
+                text: true,
+                image: true,
+                limit: pool,
+                keyword: true,
+                ..Default::default()
+            },
         )
         .await?
     };
@@ -394,10 +544,17 @@ pub async fn recall(
             }
         }
         let known: HashSet<Uuid> = results.iter().map(|r| r.item.id).collect();
-        let extra: Vec<Uuid> = tag_hits.keys().copied().filter(|id| !known.contains(id)).collect();
+        let extra: Vec<Uuid> = tag_hits
+            .keys()
+            .copied()
+            .filter(|id| !known.contains(id))
+            .collect();
         if !extra.is_empty() {
-            let mut by_id: HashMap<Uuid, _> =
-                load_summaries(&st, ctx.team_id, &extra).await?.into_iter().map(|i| (i.id, i)).collect();
+            let mut by_id: HashMap<Uuid, _> = load_summaries(&st, ctx.team_id, &extra)
+                .await?
+                .into_iter()
+                .map(|i| (i.id, i))
+                .collect();
             for id in extra {
                 if let Some(item) = by_id.remove(&id) {
                     visual_only.insert(id);
@@ -436,7 +593,13 @@ pub async fn recall(
             .map(|item| SearchResult {
                 item,
                 score: 0.0,
-                matched: Match { kind: "time".into(), snippet: String::new(), chunk_id: None, image_id: None, start_ms: None },
+                matched: Match {
+                    kind: "time".into(),
+                    snippet: String::new(),
+                    chunk_id: None,
+                    image_id: None,
+                    start_ms: None,
+                },
             })
             .collect();
     }
@@ -454,7 +617,10 @@ pub async fn recall(
             // "black screen" in the question is a clue about the picture, already counted below
             total += if echo_only { W_MEANING_ECHO } else { W_MEANING } * r.score;
             if !echo_only {
-                w.push(Why { kind: "meaning", detail: format!("matches your words ({})", r.matched.kind) });
+                w.push(Why {
+                    kind: "meaning",
+                    detail: format!("matches your words ({})", r.matched.kind),
+                });
             }
         }
         if use_visual {
@@ -465,7 +631,11 @@ pub async fn recall(
                     kind: "visual",
                     detail: format!(
                         "a frame looks like it: {}",
-                        found.iter().map(|t| tag_label(t)).collect::<Vec<_>>().join(", ")
+                        found
+                            .iter()
+                            .map(|t| tag_label(t))
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ),
                 });
             }
@@ -476,24 +646,39 @@ pub async fn recall(
             if gap <= th.spread_days * 2.0 {
                 w.push(Why {
                     kind: "time",
-                    detail: format!("seen {} day{} from \"{}\"", gap.round(), if gap.round() == 1.0 { "" } else { "s" }, th.phrase),
+                    detail: format!(
+                        "seen {} day{} from \"{}\"",
+                        gap.round(),
+                        if gap.round() == 1.0 { "" } else { "s" },
+                        th.phrase
+                    ),
                 });
             }
         }
         if hints.types.contains(&r.item.item_type.as_str()) {
             total += W_KIND;
-            w.push(Why { kind: "kind", detail: format!("it is a {}", r.item.item_type) });
+            w.push(Why {
+                kind: "kind",
+                detail: format!("it is a {}", r.item.item_type),
+            });
         }
         r.score = total;
     }
-    results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    results.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     results.truncate(wanted as usize);
     let out: Vec<RecallResult> = results
         .into_iter()
         .map(|r| {
             let mut w = why.remove(&r.item.id).unwrap_or_default();
             if w.is_empty() {
-                w.push(Why { kind: "meaning", detail: "closest in meaning".into() });
+                w.push(Why {
+                    kind: "meaning",
+                    detail: "closest in meaning".into(),
+                });
             }
             RecallResult { result: r, why: w }
         })
@@ -517,7 +702,9 @@ mod tests {
     use super::*;
 
     fn now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z").unwrap().with_timezone(&Utc)
+        DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
     }
 
     #[test]
@@ -527,29 +714,75 @@ mod tests {
         let t = h.time.expect("time");
         assert_eq!(t.phrase, "3 months ago");
         assert_eq!((now() - t.center).num_days(), 91);
-        assert_eq!(h.query, "a black screen with a countdown i saw", "time words removed, visual words kept");
+        assert_eq!(
+            h.query, "a black screen with a countdown i saw",
+            "time words removed, visual words kept"
+        );
     }
 
     #[test]
     fn relative_times() {
-        let p = |q: &str| parse(q, now()).time.map(|t| (t.phrase, t.center.format("%Y-%m-%d").to_string()));
-        assert_eq!(p("reel yesterday"), Some(("yesterday".into(), "2026-12-14".into())));
-        assert_eq!(p("something a week ago"), Some(("a week ago".into(), "2026-12-08".into())));
-        assert_eq!(p("two years ago"), Some(("two years ago".into(), "2024-12-15".into())));
-        assert_eq!(p("last month docker"), Some(("last month".into(), "2026-11-15".into())));
-        assert_eq!(p("last year"), Some(("last year".into(), "2025-07-01".into())));
+        let p = |q: &str| {
+            parse(q, now())
+                .time
+                .map(|t| (t.phrase, t.center.format("%Y-%m-%d").to_string()))
+        };
+        assert_eq!(
+            p("reel yesterday"),
+            Some(("yesterday".into(), "2026-12-14".into()))
+        );
+        assert_eq!(
+            p("something a week ago"),
+            Some(("a week ago".into(), "2026-12-08".into()))
+        );
+        assert_eq!(
+            p("two years ago"),
+            Some(("two years ago".into(), "2024-12-15".into()))
+        );
+        assert_eq!(
+            p("last month docker"),
+            Some(("last month".into(), "2026-11-15".into()))
+        );
+        assert_eq!(
+            p("last year"),
+            Some(("last year".into(), "2025-07-01".into()))
+        );
         assert_eq!(p("nothing about time here"), None);
     }
 
     #[test]
     fn calendar_times() {
-        let p = |q: &str| parse(q, now()).time.map(|t| (t.phrase, t.center.format("%Y-%m-%d").to_string()));
-        assert_eq!(p("in march 2023"), Some(("in march 2023".into(), "2023-03-15".into())));
-        assert_eq!(p("march 2023 docker talk"), Some(("march 2023".into(), "2023-03-15".into())));
-        assert_eq!(p("in march"), Some(("in march".into(), "2026-03-15".into())), "latest past March");
-        assert_eq!(p("last december"), Some(("last december".into(), "2026-12-15".into())), "this month counts");
-        assert_eq!(p("during 2022"), Some(("during 2022".into(), "2022-07-01".into())));
-        assert_eq!(p("last summer"), Some(("last summer".into(), "2026-07-15".into())));
+        let p = |q: &str| {
+            parse(q, now())
+                .time
+                .map(|t| (t.phrase, t.center.format("%Y-%m-%d").to_string()))
+        };
+        assert_eq!(
+            p("in march 2023"),
+            Some(("in march 2023".into(), "2023-03-15".into()))
+        );
+        assert_eq!(
+            p("march 2023 docker talk"),
+            Some(("march 2023".into(), "2023-03-15".into()))
+        );
+        assert_eq!(
+            p("in march"),
+            Some(("in march".into(), "2026-03-15".into())),
+            "latest past March"
+        );
+        assert_eq!(
+            p("last december"),
+            Some(("last december".into(), "2026-12-15".into())),
+            "this month counts"
+        );
+        assert_eq!(
+            p("during 2022"),
+            Some(("during 2022".into(), "2022-07-01".into()))
+        );
+        assert_eq!(
+            p("last summer"),
+            Some(("last summer".into(), "2026-07-15".into()))
+        );
         // "may" and "march" as ordinary words are not dates
         assert_eq!(p("it may help"), None);
         assert_eq!(p("the march of progress"), None);
@@ -565,14 +798,20 @@ mod tests {
         assert_eq!(v("blue frame and a timer"), vec!["colour_blue", "timer"]);
         assert_eq!(v("lots of text"), vec!["text_heavy"]);
         assert_eq!(v("code on the screen"), vec!["code_like"]);
-        assert!(v("a guy in a red hoodie").is_empty(), "a red hoodie is not a red screen");
+        assert!(
+            v("a guy in a red hoodie").is_empty(),
+            "a red hoodie is not a red screen"
+        );
         assert!(v("black friday deals").is_empty());
     }
 
     #[test]
     fn kind_clues() {
         assert_eq!(parse("that reel about docker", now()).types, vec!["reel"]);
-        assert_eq!(parse("the screenshot of pricing cards", now()).types, vec!["ui_reference"]);
+        assert_eq!(
+            parse("the screenshot of pricing cards", now()).types,
+            vec!["ui_reference"]
+        );
         assert!(parse("pricing cards", now()).types.is_empty());
     }
 

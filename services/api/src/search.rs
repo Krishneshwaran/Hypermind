@@ -26,7 +26,8 @@ use crate::{
 /// cluster without touching each other's data (docs/18 section 8.6).
 fn collection(base: &str) -> &'static str {
     static SUFFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let suffix = SUFFIX.get_or_init(|| std::env::var("QDRANT_COLLECTION_SUFFIX").unwrap_or_default());
+    let suffix =
+        SUFFIX.get_or_init(|| std::env::var("QDRANT_COLLECTION_SUFFIX").unwrap_or_default());
     // Leaked once per name: three short strings for the life of the process.
     Box::leak(format!("{base}{suffix}").into_boxed_str())
 }
@@ -291,7 +292,11 @@ pub async fn search(
     }
     // With a time hint, fetch a wider candidate list, re-rank by time, then cut to the asked size.
     let wanted = limit;
-    let limit = if near.is_some() { (limit * 4).min(100) } else { limit };
+    let limit = if near.is_some() {
+        (limit * 4).min(100)
+    } else {
+        limit
+    };
     let mut results = search_core(
         &st,
         ctx.team_id,

@@ -55,11 +55,22 @@ impl Default for BillingRuntime {
 impl BillingRuntime {
     pub fn from_env() -> Self {
         Self {
-            stripe_key: std::env::var("STRIPE_SECRET_KEY").ok().filter(|s| !s.is_empty()),
-            webhook_secret: std::env::var("STRIPE_WEBHOOK_SECRET").ok().filter(|s| !s.is_empty()),
-            app_url: std::env::var("APP_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into()).trim_end_matches('/').to_string(),
-            http: reqwest::Client::builder().timeout(Duration::from_secs(15)).build().expect("http client"),
-            stripe_base: std::env::var("STRIPE_API_BASE").unwrap_or_else(|_| "https://api.stripe.com".into()),
+            stripe_key: std::env::var("STRIPE_SECRET_KEY")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            webhook_secret: std::env::var("STRIPE_WEBHOOK_SECRET")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            app_url: std::env::var("APP_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:3000".into())
+                .trim_end_matches('/')
+                .to_string(),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .build()
+                .expect("http client"),
+            stripe_base: std::env::var("STRIPE_API_BASE")
+                .unwrap_or_else(|_| "https://api.stripe.com".into()),
             automatic_tax: std::env::var("STRIPE_AUTOMATIC_TAX").as_deref() == Ok("1"),
         }
     }
@@ -71,12 +82,21 @@ impl BillingRuntime {
 
 /// Copies `STRIPE_PRICE_<PLAN>` (for example `STRIPE_PRICE_PRO`) into the plans table at startup.
 pub async fn sync_price_ids(db: &sqlx::PgPool) {
-    let Ok(ids) = sqlx::query_as::<_, (String,)>("SELECT id FROM plans").fetch_all(db).await else { return };
+    let Ok(ids) = sqlx::query_as::<_, (String,)>("SELECT id FROM plans")
+        .fetch_all(db)
+        .await
+    else {
+        return;
+    };
     for (id,) in ids {
         if let Ok(price) = std::env::var(format!("STRIPE_PRICE_{}", id.to_uppercase()))
             && !price.is_empty()
         {
-            let _ = sqlx::query("UPDATE plans SET stripe_price_id = $2 WHERE id = $1").bind(&id).bind(price).execute(db).await;
+            let _ = sqlx::query("UPDATE plans SET stripe_price_id = $2 WHERE id = $1")
+                .bind(&id)
+                .bind(price)
+                .execute(db)
+                .await;
         }
     }
 }
@@ -155,13 +175,29 @@ impl Entitlement {
 
 /// First instant of the calendar month containing `now`, and of the next month (UTC).
 pub fn calendar_month(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
-    let start = Utc.with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0).single().expect("valid date");
-    let (y, m) = if now.month() == 12 { (now.year() + 1, 1) } else { (now.year(), now.month() + 1) };
-    (start, Utc.with_ymd_and_hms(y, m, 1, 0, 0, 0).single().expect("valid date"))
+    let start = Utc
+        .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
+        .single()
+        .expect("valid date");
+    let (y, m) = if now.month() == 12 {
+        (now.year() + 1, 1)
+    } else {
+        (now.year(), now.month() + 1)
+    };
+    (
+        start,
+        Utc.with_ymd_and_hms(y, m, 1, 0, 0, 0)
+            .single()
+            .expect("valid date"),
+    )
 }
 
 /// True if a subscription row still entitles the space to its paid plan right now.
-pub fn paid_plan_applies(status: &str, past_due_since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+pub fn paid_plan_applies(
+    status: &str,
+    past_due_since: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
     match status {
         "active" | "trialing" => true,
         "past_due" => past_due_since.is_none_or(|t| now - t < chrono::Duration::days(GRACE_DAYS)),
@@ -169,7 +205,19 @@ pub fn paid_plan_applies(status: &str, past_due_since: Option<DateTime<Utc>>, no
     }
 }
 
-type PlanRow = (String, String, Option<i32>, Value, Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<bool>, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<String>);
+type PlanRow = (
+    String,
+    String,
+    Option<i32>,
+    Value,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    Option<bool>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    Option<String>,
+);
 
 pub async fn entitlement(st: &AppState, team: Uuid) -> Result<Entitlement, ApiError> {
     let now = Utc::now();
@@ -184,16 +232,23 @@ pub async fn entitlement(st: &AppState, team: Uuid) -> Result<Entitlement, ApiEr
     .bind(team)
     .fetch_optional(&st.db)
     .await?;
-    let Some((pid, pname, price, limits, status, ps, pe, cancel, trial, past_due_since, customer)) = row else {
+    let Some((pid, pname, price, limits, status, ps, pe, cancel, trial, past_due_since, customer)) =
+        row
+    else {
         return Err(ApiError::not_found());
     };
     let status_str = status.clone().unwrap_or_else(|| "active".into());
-    let applies = status.as_deref().is_none_or(|s| paid_plan_applies(s, past_due_since, now));
+    let applies = status
+        .as_deref()
+        .is_none_or(|s| paid_plan_applies(s, past_due_since, now));
     let (pid, pname, price, limits) = if applies {
         (pid, pname, price, limits)
     } else {
-        let free: (String, String, Option<i32>, Value) =
-            sqlx::query_as("SELECT id, name, monthly_price_cents, limits FROM plans WHERE id = 'free'").fetch_one(&st.db).await?;
+        let free: (String, String, Option<i32>, Value) = sqlx::query_as(
+            "SELECT id, name, monthly_price_cents, limits FROM plans WHERE id = 'free'",
+        )
+        .fetch_one(&st.db)
+        .await?;
         free
     };
     let (period_start, period_end) = match (applies && pid != "free", ps, pe) {
@@ -214,7 +269,13 @@ pub async fn entitlement(st: &AppState, team: Uuid) -> Result<Entitlement, ApiEr
     })
 }
 
-pub async fn used(st: &AppState, team: Uuid, kind: Kind, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<f64, ApiError> {
+pub async fn used(
+    st: &AppState,
+    team: Uuid,
+    kind: Kind,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<f64, ApiError> {
     let (n,): (f64,) = sqlx::query_as(
         "SELECT COALESCE(sum(quantity), 0)::float8 FROM usage_events WHERE team_id = $1 AND kind = $2 AND occurred_at >= $3 AND occurred_at < $4",
     )
@@ -246,9 +307,13 @@ pub async fn check(st: &AppState, team: Uuid, kind: Kind, qty: f64) -> Result<()
     if schema::level(st).await? < 12 {
         return Ok(());
     }
-    let Some(key) = kind.limit_key() else { return Ok(()) };
+    let Some(key) = kind.limit_key() else {
+        return Ok(());
+    };
     let e = entitlement(st, team).await?;
-    let Some(limit) = e.limit(key) else { return Ok(()) };
+    let Some(limit) = e.limit(key) else {
+        return Ok(());
+    };
     let u = used(st, team, kind, e.period_start, e.period_end).await?;
     if u + qty > limit as f64 {
         return Err(quota_error(&e, key, kind, limit, u));
@@ -257,7 +322,15 @@ pub async fn check(st: &AppState, team: Uuid, kind: Kind, qty: f64) -> Result<()
 }
 
 /// Writes one usage row (the ledger). Never fails the request: a lost row is logged.
-pub async fn record(st: &AppState, team: Uuid, user: Option<&str>, kind: Kind, qty: f64, item: Option<Uuid>, meta: Value) {
+pub async fn record(
+    st: &AppState,
+    team: Uuid,
+    user: Option<&str>,
+    kind: Kind,
+    qty: f64,
+    item: Option<Uuid>,
+    meta: Value,
+) {
     if !matches!(schema::level(st).await, Ok(l) if l >= 12) {
         return;
     }
@@ -276,7 +349,13 @@ pub async fn record(st: &AppState, team: Uuid, user: Option<&str>, kind: Kind, q
 }
 
 /// `check` then `record`, for operations that cannot be undone half way (a question to a paid model).
-pub async fn charge(st: &AppState, team: Uuid, user: &str, kind: Kind, qty: f64) -> Result<(), ApiError> {
+pub async fn charge(
+    st: &AppState,
+    team: Uuid,
+    user: &str,
+    kind: Kind,
+    qty: f64,
+) -> Result<(), ApiError> {
     check(st, team, kind, qty).await?;
     record(st, team, Some(user), kind, qty, None, json!({})).await;
     Ok(())
@@ -288,14 +367,21 @@ pub async fn check_storage(st: &AppState, team: Uuid, adding_bytes: i64) -> Resu
         return Ok(());
     }
     let e = entitlement(st, team).await?;
-    let Some(limit_mb) = e.limit("storage_mb") else { return Ok(()) };
-    let (bytes,): (i64,) = sqlx::query_as("SELECT COALESCE(sum(size_bytes), 0)::bigint FROM uploads WHERE team_id = $1 AND completed")
-        .bind(team)
-        .fetch_one(&st.db)
-        .await?;
+    let Some(limit_mb) = e.limit("storage_mb") else {
+        return Ok(());
+    };
+    let (bytes,): (i64,) = sqlx::query_as(
+        "SELECT COALESCE(sum(size_bytes), 0)::bigint FROM uploads WHERE team_id = $1 AND completed",
+    )
+    .bind(team)
+    .fetch_one(&st.db)
+    .await?;
     if bytes + adding_bytes > limit_mb * 1_048_576 {
         return Err(ApiError::quota_exceeded(
-            format!("your {} plan includes {} MB of files; upgrade to add more", e.plan_name, limit_mb),
+            format!(
+                "your {} plan includes {} MB of files; upgrade to add more",
+                e.plan_name, limit_mb
+            ),
             json!({ "limit_key": "storage_mb", "limit": limit_mb, "used": bytes / 1_048_576, "plan": e.plan_id, "upgrade_url": "/settings/billing" }),
         ));
     }
@@ -308,11 +394,19 @@ pub async fn check_members(st: &AppState, team: Uuid, adding: i64) -> Result<(),
         return Ok(());
     }
     let e = entitlement(st, team).await?;
-    let Some(limit) = e.limit("members") else { return Ok(()) };
-    let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM members WHERE team_id = $1").bind(team).fetch_one(&st.db).await?;
+    let Some(limit) = e.limit("members") else {
+        return Ok(());
+    };
+    let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM members WHERE team_id = $1")
+        .bind(team)
+        .fetch_one(&st.db)
+        .await?;
     if n + adding > limit {
         return Err(ApiError::quota_exceeded(
-            format!("your {} plan includes {} members; upgrade to add more people", e.plan_name, limit),
+            format!(
+                "your {} plan includes {} members; upgrade to add more people",
+                e.plan_name, limit
+            ),
             json!({ "limit_key": "members", "limit": limit, "used": n, "plan": e.plan_id, "upgrade_url": "/settings/billing" }),
         ));
     }
@@ -322,9 +416,22 @@ pub async fn check_members(st: &AppState, team: Uuid, adding: i64) -> Result<(),
 // ------------------------------------------------------------------ API: plans and the current plan
 
 /// `GET /v1/billing/plans`: what can be bought.
-pub async fn list_plans(State(st): State<AppState>, _user: AuthUser) -> Result<Json<Value>, ApiError> {
+pub async fn list_plans(
+    State(st): State<AppState>,
+    _user: AuthUser,
+) -> Result<Json<Value>, ApiError> {
     schema::require(&st, 12).await?;
-    let rows: Vec<(String, String, String, Option<i32>, String, Value, Value, bool)> = sqlx::query_as(
+    type PlanListRow = (
+        String,
+        String,
+        String,
+        Option<i32>,
+        String,
+        Value,
+        Value,
+        bool,
+    );
+    let rows: Vec<PlanListRow> = sqlx::query_as(
         "SELECT id, name, description, monthly_price_cents, currency, limits, features, stripe_price_id IS NOT NULL
            FROM plans WHERE public ORDER BY sort",
     )
@@ -341,22 +448,41 @@ pub async fn list_plans(State(st): State<AppState>, _user: AuthUser) -> Result<J
 }
 
 /// `GET /v1/billing`: the space's plan, what it has used this month, and what it can do next.
-pub async fn current(State(st): State<AppState>, ctx: crate::auth::TeamCtx) -> Result<Json<Value>, ApiError> {
+pub async fn current(
+    State(st): State<AppState>,
+    ctx: crate::auth::TeamCtx,
+) -> Result<Json<Value>, ApiError> {
     schema::require(&st, 12).await?;
     let e = entitlement(&st, ctx.team_id).await?;
     let mut usage = Map::new();
-    for kind in [Kind::ItemSaved, Kind::AskQuestion, Kind::McpCall, Kind::VideoMinutes] {
+    for kind in [
+        Kind::ItemSaved,
+        Kind::AskQuestion,
+        Kind::McpCall,
+        Kind::VideoMinutes,
+    ] {
         let key = kind.limit_key().expect("metered kinds have a limit key");
         let u = used(&st, ctx.team_id, kind, e.period_start, e.period_end).await?;
         usage.insert(key.into(), json!({ "used": u, "limit": e.limit(key) }));
     }
-    let (members,): (i64,) = sqlx::query_as("SELECT count(*) FROM members WHERE team_id = $1").bind(ctx.team_id).fetch_one(&st.db).await?;
-    usage.insert("members".into(), json!({ "used": members, "limit": e.limit("members") }));
-    let (bytes,): (i64,) = sqlx::query_as("SELECT COALESCE(sum(size_bytes), 0)::bigint FROM uploads WHERE team_id = $1 AND completed")
+    let (members,): (i64,) = sqlx::query_as("SELECT count(*) FROM members WHERE team_id = $1")
         .bind(ctx.team_id)
         .fetch_one(&st.db)
         .await?;
-    usage.insert("storage_mb".into(), json!({ "used": bytes / 1_048_576, "limit": e.limit("storage_mb") }));
+    usage.insert(
+        "members".into(),
+        json!({ "used": members, "limit": e.limit("members") }),
+    );
+    let (bytes,): (i64,) = sqlx::query_as(
+        "SELECT COALESCE(sum(size_bytes), 0)::bigint FROM uploads WHERE team_id = $1 AND completed",
+    )
+    .bind(ctx.team_id)
+    .fetch_one(&st.db)
+    .await?;
+    usage.insert(
+        "storage_mb".into(),
+        json!({ "used": bytes / 1_048_576, "limit": e.limit("storage_mb") }),
+    );
     let is_owner = crate::settings::is_owner(&st, &ctx).await?;
     Ok(Json(json!({
         "plan": { "id": e.plan_id, "name": e.plan_name, "monthly_price_cents": e.price_cents },
@@ -379,9 +505,18 @@ pub struct CheckoutRequest {
     plan: String,
 }
 
-async fn stripe_post(st: &AppState, path: &str, form: &[(&str, String)]) -> Result<Value, ApiError> {
-    let key = st.billing.stripe_key.as_ref().ok_or_else(|| ApiError::unsupported("online payments are not set up on this server"))?;
-    let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(form.iter().map(|(k, v)| (*k, v.as_str()))).finish();
+async fn stripe_post(
+    st: &AppState,
+    path: &str,
+    form: &[(&str, String)],
+) -> Result<Value, ApiError> {
+    let key =
+        st.billing.stripe_key.as_ref().ok_or_else(|| {
+            ApiError::unsupported("online payments are not set up on this server")
+        })?;
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(form.iter().map(|(k, v)| (*k, v.as_str())))
+        .finish();
     let res = st
         .billing
         .http
@@ -394,11 +529,22 @@ async fn stripe_post(st: &AppState, path: &str, form: &[(&str, String)]) -> Resu
         .map_err(|e| ApiError::internal(format!("payment provider unreachable: {e}")))?;
     let ok = res.status().is_success();
     let v: Value = res.json().await.map_err(ApiError::internal)?;
-    if ok { Ok(v) } else { Err(ApiError::internal(format!("payment provider error: {}", v["error"]["message"].as_str().unwrap_or("unknown")))) }
+    if ok {
+        Ok(v)
+    } else {
+        Err(ApiError::internal(format!(
+            "payment provider error: {}",
+            v["error"]["message"].as_str().unwrap_or("unknown")
+        )))
+    }
 }
 
 async fn owner_of(st: &AppState, ctx: &crate::auth::TeamCtx) -> Result<(), ApiError> {
-    if crate::settings::is_owner(st, ctx).await? { Ok(()) } else { Err(ApiError::owner_only()) }
+    if crate::settings::is_owner(st, ctx).await? {
+        Ok(())
+    } else {
+        Err(ApiError::owner_only())
+    }
 }
 
 /// `POST /v1/billing/checkout`: returns the hosted payment page for a plan. Owners only.
@@ -414,16 +560,28 @@ pub async fn checkout(
         .fetch_optional(&st.db)
         .await?;
     let Some((Some(price), _)) = row else {
-        return Err(ApiError::invalid("that plan cannot be bought online; choose another or contact us"));
+        return Err(ApiError::invalid(
+            "that plan cannot be bought online; choose another or contact us",
+        ));
     };
-    let customer: Option<(Option<String>,)> = sqlx::query_as("SELECT stripe_customer_id FROM subscriptions WHERE team_id = $1").bind(ctx.team_id).fetch_optional(&st.db).await?;
+    let customer: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT stripe_customer_id FROM subscriptions WHERE team_id = $1")
+            .bind(ctx.team_id)
+            .fetch_optional(&st.db)
+            .await?;
     let team = ctx.team_id.to_string();
     let mut form: Vec<(&str, String)> = vec![
         ("mode", "subscription".into()),
         ("line_items[0][price]", price),
         ("line_items[0][quantity]", "1".into()),
-        ("success_url", format!("{}/settings/billing?checkout=success", st.billing.app_url)),
-        ("cancel_url", format!("{}/settings/billing?checkout=cancelled", st.billing.app_url)),
+        (
+            "success_url",
+            format!("{}/settings/billing?checkout=success", st.billing.app_url),
+        ),
+        (
+            "cancel_url",
+            format!("{}/settings/billing?checkout=cancelled", st.billing.app_url),
+        ),
         ("client_reference_id", team.clone()),
         ("metadata[team_id]", team.clone()),
         ("subscription_data[metadata][team_id]", team),
@@ -435,27 +593,59 @@ pub async fn checkout(
     match customer.and_then(|c| c.0) {
         Some(c) => form.push(("customer", c)),
         None => {
-            let email: Option<(String,)> = sqlx::query_as("SELECT email FROM users WHERE id::text = $1").bind(&ctx.user_id).fetch_optional(&st.db).await?;
+            let email: Option<(String,)> =
+                sqlx::query_as("SELECT email FROM users WHERE id::text = $1")
+                    .bind(&ctx.user_id)
+                    .fetch_optional(&st.db)
+                    .await?;
             if let Some((e,)) = email {
                 form.push(("customer_email", e));
             }
         }
     }
     let v = stripe_post(&st, "/v1/checkout/sessions", &form).await?;
-    let url = v["url"].as_str().ok_or_else(|| ApiError::internal("payment provider returned no url"))?;
-    crate::authflows::audit(&st, Uuid::parse_str(&ctx.user_id).ok(), Some(ctx.team_id), "checkout_started", json!({ "plan": b.plan }), "").await;
+    let url = v["url"]
+        .as_str()
+        .ok_or_else(|| ApiError::internal("payment provider returned no url"))?;
+    crate::authflows::audit(
+        &st,
+        Uuid::parse_str(&ctx.user_id).ok(),
+        Some(ctx.team_id),
+        "checkout_started",
+        json!({ "plan": b.plan }),
+        "",
+    )
+    .await;
     Ok(Json(json!({ "url": url })))
 }
 
 /// `POST /v1/billing/portal`: the hosted page to change card, plan or cancel. Owners only.
-pub async fn portal(State(st): State<AppState>, ctx: crate::auth::TeamCtx) -> Result<Json<Value>, ApiError> {
+pub async fn portal(
+    State(st): State<AppState>,
+    ctx: crate::auth::TeamCtx,
+) -> Result<Json<Value>, ApiError> {
     schema::require(&st, 12).await?;
     owner_of(&st, &ctx).await?;
-    let c: Option<(Option<String>,)> = sqlx::query_as("SELECT stripe_customer_id FROM subscriptions WHERE team_id = $1").bind(ctx.team_id).fetch_optional(&st.db).await?;
+    let c: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT stripe_customer_id FROM subscriptions WHERE team_id = $1")
+            .bind(ctx.team_id)
+            .fetch_optional(&st.db)
+            .await?;
     let Some(customer) = c.and_then(|c| c.0) else {
         return Err(ApiError::invalid("there is no subscription to manage yet"));
     };
-    let v = stripe_post(&st, "/v1/billing_portal/sessions", &[("customer", customer), ("return_url", format!("{}/settings/billing", st.billing.app_url))]).await?;
+    let v = stripe_post(
+        &st,
+        "/v1/billing_portal/sessions",
+        &[
+            ("customer", customer),
+            (
+                "return_url",
+                format!("{}/settings/billing", st.billing.app_url),
+            ),
+        ],
+    )
+    .await?;
     Ok(Json(json!({ "url": v["url"] })))
 }
 
@@ -477,11 +667,13 @@ pub fn verify_signature(payload: &[u8], header: &str, secret: &str, now_unix: i6
     if (now_unix - t).abs() > WEBHOOK_TOLERANCE_SECS {
         return false;
     }
-    let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
+    let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(secret.as_bytes())
+        .expect("hmac accepts any key length");
     mac.update(format!("{t}.").as_bytes());
     mac.update(payload);
     let want = data_encoding::HEXLOWER.encode(&mac.finalize().into_bytes());
-    sigs.iter().any(|s| crate::auth::constant_time_eq(s.as_bytes(), want.as_bytes()))
+    sigs.iter()
+        .any(|s| crate::auth::constant_time_eq(s.as_bytes(), want.as_bytes()))
 }
 
 /// What a subscription event changes.
@@ -519,7 +711,9 @@ pub fn parse_subscription(obj: &Value) -> Option<SubUpdate> {
     let item = &obj["items"]["data"][0];
     let pick = |k: &str| unix(&obj[k]).or_else(|| unix(&item[k]));
     Some(SubUpdate {
-        team: obj["metadata"]["team_id"].as_str().and_then(|s| Uuid::parse_str(s).ok()),
+        team: obj["metadata"]["team_id"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok()),
         customer: obj["customer"].as_str().map(str::to_string),
         subscription: obj["id"].as_str()?.to_string(),
         status: map_status(obj["status"].as_str()?),
@@ -532,13 +726,24 @@ pub fn parse_subscription(obj: &Value) -> Option<SubUpdate> {
 }
 
 /// `POST /v1/billing/webhook`: Stripe tells us a subscription changed. Public (no login); the signature is the proof.
-pub async fn webhook(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Result<StatusCode, ApiError> {
+pub async fn webhook(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
     let Some(secret) = &st.billing.webhook_secret else {
         return Err(ApiError::unsupported("webhooks are not configured"));
     };
-    let sig = headers.get("stripe-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let sig = headers
+        .get("stripe-signature")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     if !verify_signature(&body, sig, secret, Utc::now().timestamp()) {
-        return Err(ApiError::coded(StatusCode::BAD_REQUEST, "invalid_signature", "bad signature"));
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "invalid_signature",
+            "bad signature",
+        ));
     }
     let event: Value = serde_json::from_slice(&body).map_err(|_| ApiError::invalid("not JSON"))?;
     let (Some(id), Some(kind)) = (event["id"].as_str(), event["type"].as_str()) else {
@@ -560,7 +765,10 @@ pub async fn webhook(State(st): State<AppState>, headers: HeaderMap, body: Bytes
     match kind {
         "checkout.session.completed" => {
             // Remember who the customer is, so later events (which carry only the customer) find the space.
-            let team = obj["client_reference_id"].as_str().or(obj["metadata"]["team_id"].as_str()).and_then(|s| Uuid::parse_str(s).ok());
+            let team = obj["client_reference_id"]
+                .as_str()
+                .or(obj["metadata"]["team_id"].as_str())
+                .and_then(|s| Uuid::parse_str(s).ok());
             if let (Some(team), Some(customer)) = (team, obj["customer"].as_str()) {
                 sqlx::query(
                     "INSERT INTO subscriptions (team_id, plan_id, status, stripe_customer_id, stripe_subscription_id)
@@ -575,7 +783,9 @@ pub async fn webhook(State(st): State<AppState>, headers: HeaderMap, body: Bytes
                 .await?;
             }
         }
-        "customer.subscription.created" | "customer.subscription.updated" | "customer.subscription.deleted" => {
+        "customer.subscription.created"
+        | "customer.subscription.updated"
+        | "customer.subscription.deleted" => {
             if let Some(u) = parse_subscription(obj) {
                 apply_subscription(&st, u, kind == "customer.subscription.deleted").await?;
             }
@@ -607,9 +817,16 @@ async fn notify_owners(st: &AppState, col: &str, value: &str, subject: &str, bod
     let sql = format!(
         "SELECT u.email FROM subscriptions s JOIN members m ON m.team_id = s.team_id AND m.role = 'owner' JOIN users u ON u.id::text = m.user_id WHERE s.{col} = $1"
     );
-    if let Ok(rows) = sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(sql)).bind(value).fetch_all(&st.db).await {
+    if let Ok(rows) = sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(sql))
+        .bind(value)
+        .fetch_all(&st.db)
+        .await
+    {
         for (email,) in rows {
-            st.auth.mailer.send(&st.db, &email, "payment_failed", subject, body).await;
+            st.auth
+                .mailer
+                .send(&st.db, &email, "payment_failed", subject, body)
+                .await;
         }
     }
 }
@@ -632,7 +849,12 @@ async fn apply_subscription(st: &AppState, u: SubUpdate, deleted: bool) -> Resul
         return Ok(());
     };
     let plan: Option<(String,)> = match &u.price_id {
-        Some(p) => sqlx::query_as("SELECT id FROM plans WHERE stripe_price_id = $1").bind(p).fetch_optional(&st.db).await?,
+        Some(p) => {
+            sqlx::query_as("SELECT id FROM plans WHERE stripe_price_id = $1")
+                .bind(p)
+                .fetch_optional(&st.db)
+                .await?
+        }
         None => None,
     };
     let status = if deleted { "canceled" } else { u.status };
@@ -660,7 +882,15 @@ async fn apply_subscription(st: &AppState, u: SubUpdate, deleted: bool) -> Resul
     .bind(u.trial_end)
     .execute(&st.db)
     .await?;
-    crate::authflows::audit(st, None, Some(team), "subscription_changed", json!({ "status": status, "subscription": u.subscription }), "").await;
+    crate::authflows::audit(
+        st,
+        None,
+        Some(team),
+        "subscription_changed",
+        json!({ "status": status, "subscription": u.subscription }),
+        "",
+    )
+    .await;
     Ok(())
 }
 
@@ -675,30 +905,66 @@ mod tests {
     fn sign(payload: &str, secret: &str, ts: i64) -> String {
         let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(format!("{ts}.{payload}").as_bytes());
-        format!("t={ts},v1={}", data_encoding::HEXLOWER.encode(&mac.finalize().into_bytes()))
+        format!(
+            "t={ts},v1={}",
+            data_encoding::HEXLOWER.encode(&mac.finalize().into_bytes())
+        )
     }
 
     #[test]
     fn signature_checks() {
         let body = r#"{"id":"evt_1"}"#;
         let h = sign(body, "whsec_test", 1_700_000_000);
-        assert!(verify_signature(body.as_bytes(), &h, "whsec_test", 1_700_000_100));
-        assert!(!verify_signature(body.as_bytes(), &h, "whsec_other", 1_700_000_100), "wrong secret");
-        assert!(!verify_signature(b"{\"id\":\"evt_2\"}", &h, "whsec_test", 1_700_000_100), "tampered body");
-        assert!(!verify_signature(body.as_bytes(), &h, "whsec_test", 1_700_001_000), "too old (replay)");
-        assert!(!verify_signature(body.as_bytes(), "t=1700000000", "whsec_test", 1_700_000_000), "no v1");
-        assert!(!verify_signature(body.as_bytes(), "garbage", "whsec_test", 1_700_000_000));
+        assert!(verify_signature(
+            body.as_bytes(),
+            &h,
+            "whsec_test",
+            1_700_000_100
+        ));
+        assert!(
+            !verify_signature(body.as_bytes(), &h, "whsec_other", 1_700_000_100),
+            "wrong secret"
+        );
+        assert!(
+            !verify_signature(b"{\"id\":\"evt_2\"}", &h, "whsec_test", 1_700_000_100),
+            "tampered body"
+        );
+        assert!(
+            !verify_signature(body.as_bytes(), &h, "whsec_test", 1_700_001_000),
+            "too old (replay)"
+        );
+        assert!(
+            !verify_signature(body.as_bytes(), "t=1700000000", "whsec_test", 1_700_000_000),
+            "no v1"
+        );
+        assert!(!verify_signature(
+            body.as_bytes(),
+            "garbage",
+            "whsec_test",
+            1_700_000_000
+        ));
         // several v1 values (key rotation): any may match
         let both = format!("{h},v1=deadbeef");
-        assert!(verify_signature(body.as_bytes(), &both, "whsec_test", 1_700_000_100));
+        assert!(verify_signature(
+            body.as_bytes(),
+            &both,
+            "whsec_test",
+            1_700_000_100
+        ));
     }
 
     #[test]
     fn calendar_months() {
         let (a, b) = calendar_month(t("2026-12-15T12:00:00Z"));
-        assert_eq!((a, b), (t("2026-12-01T00:00:00Z"), t("2027-01-01T00:00:00Z")));
+        assert_eq!(
+            (a, b),
+            (t("2026-12-01T00:00:00Z"), t("2027-01-01T00:00:00Z"))
+        );
         let (a, b) = calendar_month(t("2026-02-28T23:59:59Z"));
-        assert_eq!((a, b), (t("2026-02-01T00:00:00Z"), t("2026-03-01T00:00:00Z")));
+        assert_eq!(
+            (a, b),
+            (t("2026-02-01T00:00:00Z"), t("2026-03-01T00:00:00Z"))
+        );
     }
 
     #[test]
@@ -706,8 +972,14 @@ mod tests {
         let now = t("2026-12-15T00:00:00Z");
         assert!(paid_plan_applies("active", None, now));
         assert!(paid_plan_applies("trialing", None, now));
-        assert!(paid_plan_applies("past_due", Some(t("2026-12-10T00:00:00Z")), now), "5 days in: still in grace");
-        assert!(!paid_plan_applies("past_due", Some(t("2026-12-01T00:00:00Z")), now), "14 days in: back to free");
+        assert!(
+            paid_plan_applies("past_due", Some(t("2026-12-10T00:00:00Z")), now),
+            "5 days in: still in grace"
+        );
+        assert!(
+            !paid_plan_applies("past_due", Some(t("2026-12-01T00:00:00Z")), now),
+            "14 days in: back to free"
+        );
         assert!(!paid_plan_applies("canceled", None, now));
         assert!(!paid_plan_applies("incomplete", None, now));
     }
@@ -727,14 +999,28 @@ mod tests {
             "current_period_start": 1_700_000_000, "current_period_end": 1_702_592_000, "trial_end": null,
             "metadata": { "team_id": team.to_string() }, "items": { "data": [ { "price": { "id": "price_pro" } } ] } });
         let u = parse_subscription(&old).unwrap();
-        assert_eq!((u.team, u.status, u.price_id.as_deref(), u.cancel_at_period_end), (Some(team), "active", Some("price_pro"), true));
+        assert_eq!(
+            (
+                u.team,
+                u.status,
+                u.price_id.as_deref(),
+                u.cancel_at_period_end
+            ),
+            (Some(team), "active", Some("price_pro"), true)
+        );
         assert_eq!(u.period_end, DateTime::from_timestamp(1_702_592_000, 0));
         // newer API versions: the period sits on the item
         let new = json!({ "id": "sub_2", "customer": "cus_2", "status": "past_due", "metadata": {},
             "items": { "data": [ { "current_period_start": 1_700_000_000, "current_period_end": 1_702_592_000, "price": { "id": "price_team" } } ] } });
         let u = parse_subscription(&new).unwrap();
-        assert_eq!((u.team, u.status, u.period_start), (None, "past_due", DateTime::from_timestamp(1_700_000_000, 0)));
-        assert!(parse_subscription(&json!({ "status": "active" })).is_none(), "no id");
+        assert_eq!(
+            (u.team, u.status, u.period_start),
+            (None, "past_due", DateTime::from_timestamp(1_700_000_000, 0))
+        );
+        assert!(
+            parse_subscription(&json!({ "status": "active" })).is_none(),
+            "no id"
+        );
     }
 
     #[test]
@@ -743,8 +1029,16 @@ mod tests {
         limits.insert("items_per_month".into(), json!(50));
         limits.insert("ask_per_month".into(), json!(-1));
         let e = Entitlement {
-            plan_id: "free".into(), plan_name: "Free".into(), price_cents: Some(0), limits, status: "active".into(),
-            period_start: Utc::now(), period_end: Utc::now(), cancel_at_period_end: false, trial_ends_at: None, has_customer: false,
+            plan_id: "free".into(),
+            plan_name: "Free".into(),
+            price_cents: Some(0),
+            limits,
+            status: "active".into(),
+            period_start: Utc::now(),
+            period_end: Utc::now(),
+            cancel_at_period_end: false,
+            trial_ends_at: None,
+            has_customer: false,
         };
         assert_eq!(e.limit("items_per_month"), Some(50));
         assert_eq!(e.limit("ask_per_month"), None, "-1 = unlimited");

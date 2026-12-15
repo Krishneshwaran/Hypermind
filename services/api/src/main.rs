@@ -12,8 +12,8 @@ mod import_formats;
 mod items;
 mod items_edit;
 mod library;
-mod map;
 mod mailer;
+mod map;
 mod mcp;
 mod metrics;
 mod oauth;
@@ -25,8 +25,8 @@ mod settings;
 mod storage;
 mod team_admin;
 mod timeline;
-mod totp;
 mod tokens;
+mod totp;
 mod uploads;
 mod urls;
 mod worker;
@@ -98,12 +98,18 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/auth/oauth/{provider}/start", get(oauth::start))
         .route("/v1/auth/oauth/{provider}/callback", post(oauth::callback))
         .route("/v1/auth/verify-email", post(authflows::verify_email))
-        .route("/v1/auth/resend-verification", post(authflows::resend_verification))
+        .route(
+            "/v1/auth/resend-verification",
+            post(authflows::resend_verification),
+        )
         .route("/v1/auth/forgot-password", post(authflows::forgot_password))
         .route("/v1/auth/reset-password", post(authflows::reset_password))
         .route("/v1/auth/change-password", post(authflows::change_password))
         .route("/v1/auth/sessions", get(authflows::list_sessions))
-        .route("/v1/auth/sessions/{id}", axum::routing::delete(authflows::revoke_session))
+        .route(
+            "/v1/auth/sessions/{id}",
+            axum::routing::delete(authflows::revoke_session),
+        )
         .route("/v1/auth/logout-all", post(authflows::logout_all))
         .route("/v1/auth/mfa", get(authflows::mfa_status))
         .route("/v1/auth/mfa/setup", post(authflows::mfa_setup))
@@ -123,7 +129,10 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/teams", post(account::create_team))
         .route("/v1/teams/{team}/invites", post(team_admin::create_invite))
         .route("/v1/teams/{team}/members", get(team_admin::list_members))
-        .route("/v1/teams/{team}/members/{member}", axum::routing::delete(team_admin::remove_member).patch(team_admin::set_role))
+        .route(
+            "/v1/teams/{team}/members/{member}",
+            axum::routing::delete(team_admin::remove_member).patch(team_admin::set_role),
+        )
         .route("/v1/invites/{code}/accept", post(team_admin::accept_invite))
         .route("/v1/events", get(events::stream_events))
         .route("/v1/items", post(items::create_item).get(items::list_items))
@@ -186,9 +195,15 @@ pub fn app(state: AppState) -> Router {
         // Safe defaults for every response (the API serves JSON and event streams, never pages): no sniffing, no
         // framing, no referrers, no caching of account data; HSTS in production (docs/18 section 10).
         .layer(axum::middleware::from_fn(metrics::track))
-        .layer(set_header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .layer(set_header(
+            axum::http::header::X_CONTENT_TYPE_OPTIONS,
+            "nosniff",
+        ))
         .layer(set_header(axum::http::header::X_FRAME_OPTIONS, "DENY"))
-        .layer(set_header(axum::http::header::REFERRER_POLICY, "no-referrer"))
+        .layer(set_header(
+            axum::http::header::REFERRER_POLICY,
+            "no-referrer",
+        ))
         .layer(set_header(axum::http::header::CACHE_CONTROL, "no-store"))
         // Nothing may hang forever: any request still running after 60 s gets 408.
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
@@ -202,7 +217,10 @@ fn set_header(
     name: axum::http::HeaderName,
     value: &'static str,
 ) -> tower_http::set_header::SetResponseHeaderLayer<axum::http::HeaderValue> {
-    tower_http::set_header::SetResponseHeaderLayer::if_not_present(name, axum::http::HeaderValue::from_static(value))
+    tower_http::set_header::SetResponseHeaderLayer::if_not_present(
+        name,
+        axum::http::HeaderValue::from_static(value),
+    )
 }
 
 /// CORS for the browser extension only (the web app is same-origin through the Vite proxy).
@@ -312,7 +330,8 @@ async fn main() {
         .parse()
         .expect("HYPERMIND_API_ADDR must be host:port");
 
-    let production = std::env::var("HYPERMIND_ENV").is_ok_and(|v| v.eq_ignore_ascii_case("production"));
+    let production =
+        std::env::var("HYPERMIND_ENV").is_ok_and(|v| v.eq_ignore_ascii_case("production"));
     assert!(
         !(production && std::env::var("HYPERMIND_DEV_AUTH").as_deref() == Ok("1")),
         "HYPERMIND_DEV_AUTH=1 is refused when HYPERMIND_ENV=production: the development token is a master key"
@@ -383,12 +402,15 @@ async fn main() {
         .await
         .expect("failed to bind HYPERMIND_API_ADDR");
     tracing::info!(%addr, "hypermind-api listening");
-    axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
-        .expect("server error");
+    axum::serve(
+        listener,
+        app(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+    .expect("server error");
 }
 
 #[cfg(test)]

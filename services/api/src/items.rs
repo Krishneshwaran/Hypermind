@@ -148,7 +148,11 @@ impl SummaryRow {
 
 /// The summary query; from migration 0009 on it also reads the time columns.
 fn summary_select(level: i32) -> String {
-    let time = if level >= 9 { ", i.occurred_at, i.occurred_precision" } else { "" };
+    let time = if level >= 9 {
+        ", i.occurred_at, i.occurred_precision"
+    } else {
+        ""
+    };
     format!("{SUMMARY_SELECT_BASE}{time}{SUMMARY_FROM}")
 }
 
@@ -320,7 +324,8 @@ pub async fn create_item_core(
     }
 
     // Time of the experience (docs/18 section 4): only a client or import that knows better sends it.
-    let time_given = body.occurred_at.is_some() || body.occurred_precision.is_some() || body.time_zone.is_some();
+    let time_given =
+        body.occurred_at.is_some() || body.occurred_precision.is_some() || body.time_zone.is_some();
     if time_given && level < 9 {
         return Err(ApiError::needs_migration());
     }
@@ -351,20 +356,23 @@ pub async fn create_item_core(
          VALUES ($1, $2, $3::source_kind, $4, $5, $6, $7, $8, $9, $10::item_type, $11, $12) RETURNING id"
     };
     let mut insert = sqlx::query_as(insert_sql)
-    .bind(team)
-    .bind(user)
-    .bind(source_kind)
-    .bind(&url)
-    .bind(&norm)
-    .bind(&hash)
-    .bind(&shared_text)
-    .bind(&note)
-    .bind(&body.tags)
-    .bind(&type_hint)
-    .bind(upload.as_ref().map(|u| u.0))
-    .bind(upload.as_ref().map(|u| u.1.clone()));
+        .bind(team)
+        .bind(user)
+        .bind(source_kind)
+        .bind(&url)
+        .bind(&norm)
+        .bind(&hash)
+        .bind(&shared_text)
+        .bind(&note)
+        .bind(&body.tags)
+        .bind(&type_hint)
+        .bind(upload.as_ref().map(|u| u.0))
+        .bind(upload.as_ref().map(|u| u.1.clone()));
     if level >= 9 {
-        insert = insert.bind(occurred_at).bind(&occurred_precision).bind(&occurred_tz);
+        insert = insert
+            .bind(occurred_at)
+            .bind(&occurred_precision)
+            .bind(&occurred_tz);
     }
     let inserted: Result<(Uuid,), sqlx::Error> = insert.fetch_one(&mut *tx).await;
     let (id,) = match inserted {
@@ -398,7 +406,16 @@ pub async fn create_item_core(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    crate::billing::record(st, team, Some(user), crate::billing::Kind::ItemSaved, 1.0, Some(id), serde_json::json!({ "source": source_kind })).await;
+    crate::billing::record(
+        st,
+        team,
+        Some(user),
+        crate::billing::Kind::ItemSaved,
+        1.0,
+        Some(id),
+        serde_json::json!({ "source": source_kind }),
+    )
+    .await;
 
     load_summary(st, team, id).await
 }

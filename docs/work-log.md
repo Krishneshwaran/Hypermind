@@ -93,3 +93,40 @@ cleanly to an empty database; end to end locally: login, save text, worker proce
   real Stripe.** To go live: create products / prices in Stripe, set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`,
   `STRIPE_PRICE_TEAM`, point the webhook at `/v1/billing/webhook`, then test in Stripe test mode first.
 - `tools/e2e/run_all.sh` runs all five end-to-end suites (time_travel, visual_recall, auth_flows, tenant_isolation, billing): all pass.
+
+## Phases 5-9 (what was built after billing)
+
+**Product surface (phase 5):** operator console (`/admin`: health, money, accounts, failures, grant a plan without payment; never shows
+content; only `ADMIN_EMAILS`, confirmed email, two-factor in production; other accounts get a 404), onboarding checklist, dated
+Time travel and Recall pages, plan and usage page, account and team pages. **Accessibility:** axe-core (WCAG 2.0 to 2.2 A and AA) found
+low-contrast text, 185 too-small targets and a nested control; all fixed, **0 violations on 15 pages**; phone-width layouts checked for
+overflow (none). Script: `tools/e2e/a11y.js`.
+
+**Capture (phase 6):** dated imports (`import_formats.rs`): Netscape bookmarks, Chrome and Firefox bookmark JSON, Pocket and Raindrop CSV,
+YouTube watch history, Instagram saved posts; the exported times become `occurred_at`; up to 2,000 links per import; stops cleanly at the
+plan limit. A server in production does not download video from social platforms unless `PLATFORM_DOWNLOADS=1` (terms-of-service risk, D49).
+
+**Operations (phase 7):** Dockerfiles for API, worker and web (nginx), `docker-compose.yml`, `/metrics` (Prometheus, token protected),
+`tools/backup.sh` + `tools/restore-drill.sh` (both run: restore passed), `reindex.py` (wiped the local vector index and rebuilt it from
+Postgres: identical point counts), retention job `maintenance.py`, `docs/19-operations.md` (runbooks, alerts, checklists),
+`.github/workflows/ci.yml` and `e2e.yml` (the e2e workflow has not run on GitHub yet). The API was also run against a database with only
+migrations 0001-0008: no 5xx anywhere, new features answer 409 `needs_migration`.
+
+**Compliance (phase 9):** drafts in `docs/legal/` (privacy, terms, sub-processors, retention, DPA outline, security) written from what the
+code actually does; shown in the app with a "draft, not in force" banner. **Need a lawyer.**
+
+**Sign-in with Google and GitHub:** `oauth.rs` (authorization code + PKCE; only a verified provider email links or creates; an unverified
+pre-registered account is neutralised, so nobody can squat someone's address; our two-factor still applies). Tested end to end against a
+provider stand-in (`tools/e2e/oauth.py`). Needs your OAuth apps to go live.
+
+**Your deployed database (Neon) was migrated from 0006 to 0013** with `tools/migrate_http.py` (Postgres connections are blocked here; it
+uses Neon's HTTPS SQL endpoint and was first proven to build a schema identical to the normal path). Before that a copy of all 1,377 rows
+was taken (kept only in this session's scratch folder). After: 98 items, 682 chunks, 44 images, 3 users, 4 members, 3 teams, all unchanged;
+all 98 items got `occurred_at = created_at`; the 3 existing accounts count as confirmed. Nothing was deleted.
+
+**Not done / needs you:**
+- Real model quality (Hugging Face hosts not allowed from this sandbox): run `tools/eval/recall_eval.py` with your real memories.
+- Stripe, email provider, OAuth apps, hosting, domain, app stores: need your accounts. Everything is written and tested against stand-ins.
+- iOS and Android apps were not touched (no Xcode; the Android SDK was not set up). They still work with the API (all changes are
+  additive) but do not yet offer sign-up, two-factor, time travel or recall. See docs/18 section 9.
+- Legal review; rotate every secret that was pasted into chat; choose prices and limits (D46); decide on Instagram handling (D49).

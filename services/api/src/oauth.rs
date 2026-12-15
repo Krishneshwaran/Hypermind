@@ -49,13 +49,30 @@ pub fn providers() -> Vec<Provider> {
     let env = |k: String| std::env::var(k).ok().filter(|v| !v.is_empty());
     let mut out = Vec::new();
     for (id, name, auth, token, info, emails, scope) in [
-        ("google", "Google", "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token",
-         "https://openidconnect.googleapis.com/v1/userinfo", None, "openid email profile"),
-        ("github", "GitHub", "https://github.com/login/oauth/authorize", "https://github.com/login/oauth/access_token",
-         "https://api.github.com/user", Some("https://api.github.com/user/emails"), "read:user user:email"),
+        (
+            "google",
+            "Google",
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://oauth2.googleapis.com/token",
+            "https://openidconnect.googleapis.com/v1/userinfo",
+            None,
+            "openid email profile",
+        ),
+        (
+            "github",
+            "GitHub",
+            "https://github.com/login/oauth/authorize",
+            "https://github.com/login/oauth/access_token",
+            "https://api.github.com/user",
+            Some("https://api.github.com/user/emails"),
+            "read:user user:email",
+        ),
     ] {
         let up = id.to_uppercase();
-        if let (Some(client_id), Some(client_secret)) = (env(format!("OAUTH_{up}_CLIENT_ID")), env(format!("OAUTH_{up}_CLIENT_SECRET"))) {
+        if let (Some(client_id), Some(client_secret)) = (
+            env(format!("OAUTH_{up}_CLIENT_ID")),
+            env(format!("OAUTH_{up}_CLIENT_SECRET")),
+        ) {
             out.push(Provider {
                 id,
                 name,
@@ -63,8 +80,10 @@ pub fn providers() -> Vec<Provider> {
                 client_secret,
                 auth_url: env(format!("OAUTH_{up}_AUTH_URL")).unwrap_or_else(|| auth.into()),
                 token_url: env(format!("OAUTH_{up}_TOKEN_URL")).unwrap_or_else(|| token.into()),
-                userinfo_url: env(format!("OAUTH_{up}_USERINFO_URL")).unwrap_or_else(|| info.into()),
-                emails_url: env(format!("OAUTH_{up}_EMAILS_URL")).or_else(|| emails.map(str::to_string)),
+                userinfo_url: env(format!("OAUTH_{up}_USERINFO_URL"))
+                    .unwrap_or_else(|| info.into()),
+                emails_url: env(format!("OAUTH_{up}_EMAILS_URL"))
+                    .or_else(|| emails.map(str::to_string)),
                 scope,
             });
         }
@@ -73,7 +92,10 @@ pub fn providers() -> Vec<Provider> {
 }
 
 fn find(id: &str) -> Result<Provider, ApiError> {
-    providers().into_iter().find(|p| p.id == id).ok_or_else(ApiError::not_found)
+    providers()
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(ApiError::not_found)
 }
 
 /// PKCE (RFC 7636): the challenge is the unpadded base64url SHA-256 of the verifier.
@@ -107,11 +129,16 @@ pub fn authorize_url(p: &Provider, redirect: &str, state: &str, challenge: &str)
 
 /// `GET /v1/auth/oauth/providers`: which sign-in buttons to show.
 pub async fn list() -> Json<Value> {
-    Json(json!({ "providers": providers().iter().map(|p| json!({ "id": p.id, "name": p.name })).collect::<Vec<_>>() }))
+    Json(
+        json!({ "providers": providers().iter().map(|p| json!({ "id": p.id, "name": p.name })).collect::<Vec<_>>() }),
+    )
 }
 
 /// `GET /v1/auth/oauth/{provider}/start`
-pub async fn start(State(st): State<AppState>, Path(provider): Path<String>) -> Result<Json<Value>, ApiError> {
+pub async fn start(
+    State(st): State<AppState>,
+    Path(provider): Path<String>,
+) -> Result<Json<Value>, ApiError> {
     crate::schema::require(&st, 13).await?;
     let p = find(&provider)?;
     let state = random_urlsafe(32);
@@ -122,7 +149,12 @@ pub async fn start(State(st): State<AppState>, Path(provider): Path<String>) -> 
         .bind(&verifier)
         .execute(&st.db)
         .await?;
-    let url = authorize_url(&p, &redirect_uri(&st.auth.app_url, p.id), &state, &pkce_challenge(&verifier));
+    let url = authorize_url(
+        &p,
+        &redirect_uri(&st.auth.app_url, p.id),
+        &state,
+        &pkce_challenge(&verifier),
+    );
     Ok(Json(json!({ "url": url })))
 }
 
@@ -138,10 +170,20 @@ pub struct Profile {
 pub fn pick_github_email(emails: &Value) -> Option<String> {
     let list = emails.as_array()?;
     let ok = |e: &&Value| e["verified"].as_bool() == Some(true);
-    list.iter().filter(ok).find(|e| e["primary"].as_bool() == Some(true)).or_else(|| list.iter().find(ok))?["email"].as_str().map(str::to_lowercase)
+    list.iter()
+        .filter(ok)
+        .find(|e| e["primary"].as_bool() == Some(true))
+        .or_else(|| list.iter().find(ok))?["email"]
+        .as_str()
+        .map(str::to_lowercase)
 }
 
-async fn fetch_profile(st: &AppState, p: &Provider, code: &str, verifier: &str) -> Result<Profile, ApiError> {
+async fn fetch_profile(
+    st: &AppState,
+    p: &Provider,
+    code: &str,
+    verifier: &str,
+) -> Result<Profile, ApiError> {
     let http = &st.billing.http;
     let body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "authorization_code")
@@ -163,8 +205,15 @@ async fn fetch_profile(st: &AppState, p: &Provider, code: &str, verifier: &str) 
         .json()
         .await
         .map_err(|_| bad("the sign-in provider sent an unexpected answer"))?;
-    let access = tok["access_token"].as_str().ok_or_else(|| bad("the sign-in was refused or the code expired; try again"))?;
-    let get = |url: &str| http.get(url).bearer_auth(access).header("Accept", "application/json").header("User-Agent", "hypermind");
+    let access = tok["access_token"]
+        .as_str()
+        .ok_or_else(|| bad("the sign-in was refused or the code expired; try again"))?;
+    let get = |url: &str| {
+        http.get(url)
+            .bearer_auth(access)
+            .header("Accept", "application/json")
+            .header("User-Agent", "hypermind")
+    };
     let info: Value = get(&p.userinfo_url)
         .send()
         .await
@@ -178,19 +227,43 @@ async fn fetch_profile(st: &AppState, p: &Provider, code: &str, verifier: &str) 
                 return Err(bad("your Google email address is not verified"));
             }
             Ok(Profile {
-                subject: info["sub"].as_str().ok_or_else(|| bad("no account id from Google"))?.to_string(),
-                email: info["email"].as_str().ok_or_else(|| bad("no email from Google"))?.to_lowercase(),
+                subject: info["sub"]
+                    .as_str()
+                    .ok_or_else(|| bad("no account id from Google"))?
+                    .to_string(),
+                email: info["email"]
+                    .as_str()
+                    .ok_or_else(|| bad("no email from Google"))?
+                    .to_lowercase(),
                 name: info["name"].as_str().unwrap_or("").to_string(),
             })
         }
         _ => {
             let emails: Value = match &p.emails_url {
-                Some(u) => get(u).send().await.map_err(|e| ApiError::internal(e.to_string()))?.json().await.map_err(|_| bad("unexpected answer"))?,
+                Some(u) => get(u)
+                    .send()
+                    .await
+                    .map_err(|e| ApiError::internal(e.to_string()))?
+                    .json()
+                    .await
+                    .map_err(|_| bad("unexpected answer"))?,
                 None => Value::Null,
             };
             let email = pick_github_email(&emails).ok_or_else(|| bad("GitHub has no verified email for this account; verify one on GitHub and try again"))?;
-            let subject = info["id"].as_i64().map(|n| n.to_string()).or_else(|| info["id"].as_str().map(str::to_string)).ok_or_else(|| bad("no account id from GitHub"))?;
-            Ok(Profile { subject, email, name: info["name"].as_str().or(info["login"].as_str()).unwrap_or("").to_string() })
+            let subject = info["id"]
+                .as_i64()
+                .map(|n| n.to_string())
+                .or_else(|| info["id"].as_str().map(str::to_string))
+                .ok_or_else(|| bad("no account id from GitHub"))?;
+            Ok(Profile {
+                subject,
+                email,
+                name: info["name"]
+                    .as_str()
+                    .or(info["login"].as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            })
         }
     }
 }
@@ -214,8 +287,14 @@ pub async fn callback(
 ) -> Result<Json<Value>, ApiError> {
     crate::schema::require(&st, 13).await?;
     let p = find(&provider)?;
-    if !st.auth.limits.allow(&format!("oauth:{ip}"), 30, std::time::Duration::from_secs(900)) {
-        return Err(ApiError::rate_limited("too many attempts; try again in a few minutes"));
+    if !st.auth.limits.allow(
+        &format!("oauth:{ip}"),
+        30,
+        std::time::Duration::from_secs(900),
+    ) {
+        return Err(ApiError::rate_limited(
+            "too many attempts; try again in a few minutes",
+        ));
     }
     // One use: the state row is deleted as it is read.
     let row: Option<(String,)> = sqlx::query_as(
@@ -226,18 +305,27 @@ pub async fn callback(
     .fetch_optional(&st.db)
     .await?;
     let Some((verifier,)) = row else {
-        return Err(ApiError::coded(StatusCode::BAD_REQUEST, "oauth_failed", "this sign-in link expired or was already used; start again"));
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "oauth_failed",
+            "this sign-in link expired or was already used; start again",
+        ));
     };
     let profile = fetch_profile(&st, &p, &b.code, &verifier).await?;
 
     // 1. A known identity.
-    let linked: Option<(Uuid,)> = sqlx::query_as("SELECT user_id FROM oauth_identities WHERE provider = $1 AND subject = $2")
-        .bind(p.id)
-        .bind(&profile.subject)
-        .fetch_optional(&st.db)
-        .await?;
+    let linked: Option<(Uuid,)> =
+        sqlx::query_as("SELECT user_id FROM oauth_identities WHERE provider = $1 AND subject = $2")
+            .bind(p.id)
+            .bind(&profile.subject)
+            .fetch_optional(&st.db)
+            .await?;
     let (uid, name, email, created) = if let Some((uid,)) = linked {
-        let (email, name): (String, String) = sqlx::query_as("SELECT email, display_name FROM users WHERE id = $1").bind(uid).fetch_one(&st.db).await?;
+        let (email, name): (String, String) =
+            sqlx::query_as("SELECT email, display_name FROM users WHERE id = $1")
+                .bind(uid)
+                .fetch_one(&st.db)
+                .await?;
         (uid, name, email, false)
     } else {
         // 2. An existing account with the same verified email, or 3. a new account.
@@ -252,7 +340,11 @@ pub async fn callback(
                     // Someone registered this address without proving they own it. The real owner has just proved it
                     // through the provider, so cut off whatever password and sessions the squatter holds.
                     let junk = random_urlsafe(32);
-                    let phc = tokio::task::spawn_blocking(move || crate::authflows::hash_password_pub(&junk)).await.map_err(ApiError::internal)??;
+                    let phc = tokio::task::spawn_blocking(move || {
+                        crate::authflows::hash_password_pub(&junk)
+                    })
+                    .await
+                    .map_err(ApiError::internal)??;
                     sqlx::query("UPDATE users SET password_hash = $2, email_verified_at = now(), password_changed_at = now(),
                                     mfa_secret_enc = NULL, mfa_enabled_at = NULL, mfa_recovery_hashes = '{}' WHERE id = $1")
                         .bind(uid)
@@ -260,14 +352,29 @@ pub async fn callback(
                         .execute(&st.db)
                         .await?;
                     sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL").bind(uid).execute(&st.db).await?;
-                    audit(&st, Some(uid), None, "oauth_reclaimed_unverified_account", json!({ "provider": p.id }), &ip).await;
+                    audit(
+                        &st,
+                        Some(uid),
+                        None,
+                        "oauth_reclaimed_unverified_account",
+                        json!({ "provider": p.id }),
+                        &ip,
+                    )
+                    .await;
                 }
                 (uid, name, email, false)
             }
             None => {
-                let display = if profile.name.trim().is_empty() { profile.email.split('@').next().unwrap_or("Me").to_string() } else { profile.name.trim().chars().take(80).collect() };
+                let display = if profile.name.trim().is_empty() {
+                    profile.email.split('@').next().unwrap_or("Me").to_string()
+                } else {
+                    profile.name.trim().chars().take(80).collect()
+                };
                 let junk = random_urlsafe(32);
-                let phc = tokio::task::spawn_blocking(move || crate::authflows::hash_password_pub(&junk)).await.map_err(ApiError::internal)??;
+                let phc =
+                    tokio::task::spawn_blocking(move || crate::authflows::hash_password_pub(&junk))
+                        .await
+                        .map_err(ApiError::internal)??;
                 let mut tx = st.db.begin().await?;
                 let (uid,): (Uuid,) = sqlx::query_as("INSERT INTO users (email, password_hash, display_name, email_verified_at) VALUES ($1, $2, $3, now()) RETURNING id")
                     .bind(&profile.email)
@@ -275,7 +382,11 @@ pub async fn callback(
                     .bind(&display)
                     .fetch_one(&mut *tx)
                     .await?;
-                let (team,): (Uuid,) = sqlx::query_as("INSERT INTO teams (name, kind) VALUES ('My mind', 'personal') RETURNING id").fetch_one(&mut *tx).await?;
+                let (team,): (Uuid,) = sqlx::query_as(
+                    "INSERT INTO teams (name, kind) VALUES ('My mind', 'personal') RETURNING id",
+                )
+                .fetch_one(&mut *tx)
+                .await?;
                 sqlx::query("INSERT INTO members (team_id, user_id, display_name, role) VALUES ($1, $2, $3, 'owner')")
                     .bind(team)
                     .bind(uid.to_string())
@@ -292,10 +403,18 @@ pub async fn callback(
     if sf.enabled {
         let Some(code) = b.mfa_code.as_deref().filter(|c| !c.trim().is_empty()) else {
             // Keep the identity link only after the second factor passes: roll back by not inserting it yet.
-            return Err(ApiError::coded(StatusCode::UNAUTHORIZED, "mfa_required", "enter the 6-digit code from your authenticator app"));
+            return Err(ApiError::coded(
+                StatusCode::UNAUTHORIZED,
+                "mfa_required",
+                "enter the 6-digit code from your authenticator app",
+            ));
         };
         if !crate::authflows::check_second_factor(&st, uid, &sf, code).await? {
-            return Err(ApiError::coded(StatusCode::UNAUTHORIZED, "invalid_code", "that code is not right or was already used"));
+            return Err(ApiError::coded(
+                StatusCode::UNAUTHORIZED,
+                "invalid_code",
+                "that code is not right or was already used",
+            ));
         }
     }
     sqlx::query(
@@ -308,9 +427,24 @@ pub async fn callback(
     .bind(&profile.email)
     .execute(&st.db)
     .await?;
-    let _ = sqlx::query("UPDATE users SET last_login_at = now() WHERE id = $1").bind(uid).execute(&st.db).await;
+    let _ = sqlx::query("UPDATE users SET last_login_at = now() WHERE id = $1")
+        .bind(uid)
+        .execute(&st.db)
+        .await;
     let (token, expires_at) = issue_session(&st, uid, &headers, &ip).await?;
-    audit(&st, Some(uid), None, if created { "signup_oauth" } else { "login_oauth" }, json!({ "provider": p.id }), &ip).await;
+    audit(
+        &st,
+        Some(uid),
+        None,
+        if created {
+            "signup_oauth"
+        } else {
+            "login_oauth"
+        },
+        json!({ "provider": p.id }),
+        &ip,
+    )
+    .await;
     Ok(Json(json!({
         "token": token, "expires_at": expires_at, "created": created, "email_verified": true,
         "user": LoginUser::new(uid.to_string(), email, name),
@@ -323,25 +457,46 @@ mod tests {
 
     #[test]
     fn pkce_rfc7636_example() {
-        assert_eq!(pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        assert_eq!(
+            pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
     }
 
     #[test]
     fn authorize_url_carries_state_pkce_and_exact_redirect() {
         let p = Provider {
-            id: "google", name: "Google", client_id: "cid".into(), client_secret: "sec".into(),
-            auth_url: "https://accounts.example/auth".into(), token_url: String::new(), userinfo_url: String::new(), emails_url: None, scope: "openid email",
+            id: "google",
+            name: "Google",
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            auth_url: "https://accounts.example/auth".into(),
+            token_url: String::new(),
+            userinfo_url: String::new(),
+            emails_url: None,
+            scope: "openid email",
         };
-        let u = authorize_url(&p, "https://app.example/auth/callback/google", "STATE", "CHAL");
+        let u = authorize_url(
+            &p,
+            "https://app.example/auth/callback/google",
+            "STATE",
+            "CHAL",
+        );
         let parsed = url::Url::parse(&u).unwrap();
         let q: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
         assert_eq!(parsed.path(), "/auth");
         assert_eq!(q["state"], "STATE");
         assert_eq!(q["code_challenge"], "CHAL");
         assert_eq!(q["code_challenge_method"], "S256");
-        assert_eq!(q["redirect_uri"], "https://app.example/auth/callback/google");
+        assert_eq!(
+            q["redirect_uri"],
+            "https://app.example/auth/callback/google"
+        );
         assert_eq!(q["response_type"], "code");
-        assert!(!u.contains("sec"), "the client secret never goes in the browser URL");
+        assert!(
+            !u.contains("sec"),
+            "the client secret never goes in the browser URL"
+        );
     }
 
     #[test]
@@ -351,10 +506,18 @@ mod tests {
             { "email": "main@x.com", "primary": true, "verified": false },
             { "email": "Work@x.com", "primary": false, "verified": true },
         ]);
-        assert_eq!(pick_github_email(&e).as_deref(), Some("old@x.com"), "no verified primary: first verified one");
+        assert_eq!(
+            pick_github_email(&e).as_deref(),
+            Some("old@x.com"),
+            "no verified primary: first verified one"
+        );
         let e = json!([{ "email": "Main@x.com", "primary": true, "verified": true }, { "email": "b@x.com", "primary": false, "verified": true }]);
         assert_eq!(pick_github_email(&e).as_deref(), Some("main@x.com"));
-        assert_eq!(pick_github_email(&json!([{ "email": "a@x.com", "primary": true, "verified": false }])), None, "never an unverified address");
+        assert_eq!(
+            pick_github_email(&json!([{ "email": "a@x.com", "primary": true, "verified": false }])),
+            None,
+            "never an unverified address"
+        );
         assert_eq!(pick_github_email(&json!(null)), None);
     }
 
@@ -362,6 +525,9 @@ mod tests {
     fn state_and_verifier_are_long_and_fresh() {
         let (a, b) = (random_urlsafe(32), random_urlsafe(32));
         assert!(a.len() >= 43 && a != b);
-        assert_eq!(redirect_uri("https://app.example", "github"), "https://app.example/auth/callback/github");
+        assert_eq!(
+            redirect_uri("https://app.example", "github"),
+            "https://app.example/auth/callback/github"
+        );
     }
 }

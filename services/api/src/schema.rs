@@ -26,15 +26,40 @@ pub async fn level(st: &AppState) -> Result<i32, ApiError> {
     .fetch_all(&st.db)
     .await?;
     let has = |k: &str| rows.iter().any(|r| r.0 == k);
-    let lv = if has("oauth_states.verifier") && has("plans.limits") && has("users.email_verified_at") && has("images.visual_tags") && has("items.occurred_at") && has("items.source_meta") && has("team_settings.audio_provider") {
+    let lv = if has("oauth_states.verifier")
+        && has("plans.limits")
+        && has("users.email_verified_at")
+        && has("images.visual_tags")
+        && has("items.occurred_at")
+        && has("items.source_meta")
+        && has("team_settings.audio_provider")
+    {
         13
-    } else if has("plans.limits") && has("users.email_verified_at") && has("images.visual_tags") && has("items.occurred_at") && has("items.source_meta") && has("team_settings.audio_provider") {
+    } else if has("plans.limits")
+        && has("users.email_verified_at")
+        && has("images.visual_tags")
+        && has("items.occurred_at")
+        && has("items.source_meta")
+        && has("team_settings.audio_provider")
+    {
         12
-    } else if has("users.email_verified_at") && has("images.visual_tags") && has("items.occurred_at") && has("items.source_meta") && has("team_settings.audio_provider") {
+    } else if has("users.email_verified_at")
+        && has("images.visual_tags")
+        && has("items.occurred_at")
+        && has("items.source_meta")
+        && has("team_settings.audio_provider")
+    {
         11
-    } else if has("images.visual_tags") && has("items.occurred_at") && has("items.source_meta") && has("team_settings.audio_provider") {
+    } else if has("images.visual_tags")
+        && has("items.occurred_at")
+        && has("items.source_meta")
+        && has("team_settings.audio_provider")
+    {
         10
-    } else if has("items.occurred_at") && has("items.source_meta") && has("team_settings.audio_provider") {
+    } else if has("items.occurred_at")
+        && has("items.source_meta")
+        && has("team_settings.audio_provider")
+    {
         9
     } else if has("items.source_meta") && has("team_settings.audio_provider") {
         8

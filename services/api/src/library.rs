@@ -662,7 +662,10 @@ pub fn find_bookmark_dates(content: &str) -> std::collections::HashMap<String, D
     let mut from = 0;
     while let Some(p) = lower[from..].find("<a ") {
         let start = from + p;
-        let end = lower[start..].find('>').map(|e| start + e).unwrap_or(lower.len());
+        let end = lower[start..]
+            .find('>')
+            .map(|e| start + e)
+            .unwrap_or(lower.len());
         let tag = &content[start..end];
         let tag_lower = &lower[start..end];
         let attr = |name: &str| -> Option<&str> {
@@ -869,11 +872,17 @@ mod tests {
         let html = r#"<DL><p><DT><A HREF="https://example.com/a?x=1&amp;y=2" ADD_DATE="1676268600" ICON="x">A</A>
             <DT><A HREF="https://example.com/b" ADD_DATE="0">B</A><DT><a href="https://example.com/c">C</a>"#;
         let d = super::find_bookmark_dates(html);
-        assert_eq!(d.get("https://example.com/a?x=1&y=2").map(|t| t.timestamp()), Some(1_676_268_600));
-        assert!(!d.contains_key("https://example.com/b"), "a zero date is a placeholder");
+        assert_eq!(
+            d.get("https://example.com/a?x=1&y=2")
+                .map(|t| t.timestamp()),
+            Some(1_676_268_600)
+        );
+        assert!(
+            !d.contains_key("https://example.com/b"),
+            "a zero date is a placeholder"
+        );
         assert!(!d.contains_key("https://example.com/c"), "no date given");
     }
-
 
     use super::*;
 

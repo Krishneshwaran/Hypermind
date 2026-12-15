@@ -27,7 +27,12 @@ impl ApiError {
 
     /// 402: the plan's monthly quota (or a size cap) is used up. `details` says which one and when it resets.
     pub fn quota_exceeded(message: impl Into<String>, details: Value) -> Self {
-        Self { status: StatusCode::PAYMENT_REQUIRED, code: "quota_exceeded", message: message.into(), details }
+        Self {
+            status: StatusCode::PAYMENT_REQUIRED,
+            code: "quota_exceeded",
+            message: message.into(),
+            details,
+        }
     }
 
     /// An error with a specific machine-readable code (for flows such as `mfa_required` or `email_taken`).

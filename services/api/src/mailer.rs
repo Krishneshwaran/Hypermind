@@ -7,16 +7,29 @@ use sqlx::PgPool;
 #[derive(Clone)]
 pub enum Mailer {
     Log,
-    Resend { key: String, from: String, http: reqwest::Client },
+    Resend {
+        key: String,
+        from: String,
+        http: reqwest::Client,
+    },
 }
 
 impl Mailer {
     pub fn from_env() -> Self {
-        match std::env::var("EMAIL_PROVIDER").unwrap_or_default().to_lowercase().as_str() {
+        match std::env::var("EMAIL_PROVIDER")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str()
+        {
             "resend" => Self::Resend {
-                key: std::env::var("RESEND_API_KEY").expect("RESEND_API_KEY is required for EMAIL_PROVIDER=resend"),
-                from: std::env::var("EMAIL_FROM").expect("EMAIL_FROM is required for EMAIL_PROVIDER=resend"),
-                http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().expect("http client"),
+                key: std::env::var("RESEND_API_KEY")
+                    .expect("RESEND_API_KEY is required for EMAIL_PROVIDER=resend"),
+                from: std::env::var("EMAIL_FROM")
+                    .expect("EMAIL_FROM is required for EMAIL_PROVIDER=resend"),
+                http: reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .build()
+                    .expect("http client"),
             },
             "" | "log" => Self::Log,
             other => panic!("EMAIL_PROVIDER must be log or resend, not {other}"),

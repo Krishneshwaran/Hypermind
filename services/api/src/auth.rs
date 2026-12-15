@@ -125,12 +125,18 @@ impl MemberCache {
 
     /// Forgets one membership at once (a removed member must not keep access for the rest of the cache time).
     pub fn remove(&self, team: Uuid, user: &str) {
-        self.inner.lock().expect("member cache lock").remove(&(team, user.to_string()));
+        self.inner
+            .lock()
+            .expect("member cache lock")
+            .remove(&(team, user.to_string()));
     }
 
     /// Forgets every membership of a user (their account was deleted).
     pub fn remove_user(&self, user: &str) {
-        self.inner.lock().expect("member cache lock").retain(|(_, u), _| u != user);
+        self.inner
+            .lock()
+            .expect("member cache lock")
+            .retain(|(_, u), _| u != user);
     }
 
     pub fn insert(&self, team: Uuid, user: &str) {

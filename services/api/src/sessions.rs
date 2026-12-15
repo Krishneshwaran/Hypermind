@@ -93,7 +93,11 @@ pub struct LoginUser {
 
 impl LoginUser {
     pub fn new(user_id: String, email: String, display_name: String) -> Self {
-        Self { user_id, email, display_name }
+        Self {
+            user_id,
+            email,
+            display_name,
+        }
     }
 }
 
@@ -217,7 +221,11 @@ pub async fn session_user(st: &AppState, token: &str) -> Result<Option<String>, 
         if let Some((_, true)) = row {
             let db = st.db.clone();
             tokio::spawn(async move {
-                let _ = sqlx::query("UPDATE sessions SET last_used_at = now() WHERE token_hash = $1").bind(hash).execute(&db).await;
+                let _ =
+                    sqlx::query("UPDATE sessions SET last_used_at = now() WHERE token_hash = $1")
+                        .bind(hash)
+                        .execute(&db)
+                        .await;
             });
         }
         return Ok(row.map(|r| r.0.to_string()));
@@ -264,5 +272,4 @@ mod tests {
         l.clear("a@b.c");
         assert!(!l.blocked("a@b.c"));
     }
-
 }

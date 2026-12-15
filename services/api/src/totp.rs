@@ -21,7 +21,11 @@ pub fn secret_base32(secret: &[u8]) -> String {
 
 /// The `otpauth://` link authenticator apps read from a QR code.
 pub fn otpauth_url(issuer: &str, account: &str, secret: &[u8]) -> String {
-    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>().replace('+', "%20");
+    let enc = |s: &str| {
+        url::form_urlencoded::byte_serialize(s.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20")
+    };
     format!(
         "otpauth://totp/{}:{}?secret={}&issuer={}&algorithm=SHA1&digits=6&period=30",
         enc(issuer),
@@ -33,7 +37,8 @@ pub fn otpauth_url(issuer: &str, account: &str, secret: &[u8]) -> String {
 
 /// HOTP value for one counter (RFC 4226), `digits` long.
 pub fn code_at(secret: &[u8], counter: u64, digits: u32) -> u32 {
-    let mut mac = <Hmac<Sha1> as HmacKeyInit>::new_from_slice(secret).expect("hmac accepts any key length");
+    let mut mac =
+        <Hmac<Sha1> as HmacKeyInit>::new_from_slice(secret).expect("hmac accepts any key length");
     mac.update(&counter.to_be_bytes());
     let h = mac.finalize().into_bytes();
     let off = (h[19] & 0x0f) as usize;
@@ -50,9 +55,9 @@ pub fn verify(secret: &[u8], code: &str, now_unix: u64) -> Option<u64> {
     }
     let want: u32 = code.parse().ok()?;
     let now = now_unix / STEP_SECS;
-    [now.saturating_sub(1), now, now + 1]
-        .into_iter()
-        .find(|c| crate::auth::constant_time_eq(&code_at(secret, *c, 6).to_be_bytes(), &want.to_be_bytes()))
+    [now.saturating_sub(1), now, now + 1].into_iter().find(|c| {
+        crate::auth::constant_time_eq(&code_at(secret, *c, 6).to_be_bytes(), &want.to_be_bytes())
+    })
 }
 
 /// Ten one-time recovery codes like `k3x9-p2mq`; only their hashes are stored.
@@ -61,7 +66,11 @@ pub fn recovery_codes() -> Vec<String> {
     let mut rng = rand::rng();
     (0..10)
         .map(|_| {
-            let part = |rng: &mut rand::rngs::ThreadRng| -> String { (0..4).map(|_| A[rng.random_range(0..A.len())] as char).collect() };
+            let part = |rng: &mut rand::rngs::ThreadRng| -> String {
+                (0..4)
+                    .map(|_| A[rng.random_range(0..A.len())] as char)
+                    .collect()
+            };
             format!("{}-{}", part(&mut rng), part(&mut rng))
         })
         .collect()
@@ -85,7 +94,9 @@ pub fn seal(key: &[u8; 32], plain: &[u8]) -> Result<String, String> {
 }
 
 pub fn open(key: &[u8; 32], sealed: &str) -> Result<Vec<u8>, String> {
-    let raw = BASE64.decode(sealed.as_bytes()).map_err(|_| "bad encoding".to_string())?;
+    let raw = BASE64
+        .decode(sealed.as_bytes())
+        .map_err(|_| "bad encoding".to_string())?;
     if raw.len() < 13 {
         return Err("too short".into());
     }
@@ -105,7 +116,14 @@ mod tests {
     #[test]
     fn rfc6238_vectors() {
         let s = b"12345678901234567890";
-        for (t, want) in [(59u64, 94287082u32), (1111111109, 7081804), (1111111111, 14050471), (1234567890, 89005924), (2000000000, 69279037), (20000000000, 65353130)] {
+        for (t, want) in [
+            (59u64, 94287082u32),
+            (1111111109, 7081804),
+            (1111111111, 14050471),
+            (1234567890, 89005924),
+            (2000000000, 69279037),
+            (20000000000, 65353130),
+        ] {
             assert_eq!(code_at(s, t / 30, 8), want, "t={t}");
         }
     }
@@ -117,7 +135,10 @@ mod tests {
         let c = format!("{:06}", code_at(s, now / 30, 6));
         assert_eq!(verify(s, &c, now), Some(now / 30));
         assert!(verify(s, &c, now + 30).is_some(), "one step later still ok");
-        assert!(verify(s, &c, now + 120).is_none(), "four steps later is not");
+        assert!(
+            verify(s, &c, now + 120).is_none(),
+            "four steps later is not"
+        );
         assert!(verify(s, "12345", now).is_none());
         assert!(verify(s, "abcdef", now).is_none());
     }
@@ -131,7 +152,11 @@ mod tests {
         let mut t = BASE64.decode(s.as_bytes()).unwrap();
         *t.last_mut().unwrap() ^= 1;
         assert!(open(&key, &BASE64.encode(&t)).is_err(), "tampered");
-        assert_ne!(seal(&key, b"x").unwrap(), seal(&key, b"x").unwrap(), "fresh nonce each time");
+        assert_ne!(
+            seal(&key, b"x").unwrap(),
+            seal(&key, b"x").unwrap(),
+            "fresh nonce each time"
+        );
     }
 
     #[test]
@@ -145,6 +170,8 @@ mod tests {
     #[test]
     fn otpauth_link() {
         let u = otpauth_url("HyperMind", "a b@x.com", b"12345678901234567890");
-        assert!(u.starts_with("otpauth://totp/HyperMind:a%20b%40x.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"));
+        assert!(u.starts_with(
+            "otpauth://totp/HyperMind:a%20b%40x.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        ));
     }
 }

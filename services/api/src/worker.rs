@@ -80,8 +80,13 @@ impl WorkerClient {
             .await
             .map_err(|e| format!("worker response: {e}"))?;
         // Development and tests may run the worker's hash stand-in (EMBEDDINGS_PROVIDER=hash on both sides).
-        let hash = std::env::var("EMBEDDINGS_PROVIDER").is_ok_and(|v| v.eq_ignore_ascii_case("hash"));
-        let wants = if hash { [("text", "hash-384"), ("image_text", "hash-768")] } else { [("text", TEXT_MODEL), ("image_text", IMAGE_MODEL)] };
+        let hash =
+            std::env::var("EMBEDDINGS_PROVIDER").is_ok_and(|v| v.eq_ignore_ascii_case("hash"));
+        let wants = if hash {
+            [("text", "hash-384"), ("image_text", "hash-768")]
+        } else {
+            [("text", TEXT_MODEL), ("image_text", IMAGE_MODEL)]
+        };
         for (kind, want) in wants {
             if let Some(got) = body.models.get(kind)
                 && got != want

@@ -454,7 +454,15 @@ impl HyperMindMcp {
         let id = Self::identity(ctx)?;
         let started = Instant::now();
         // Lookups by AI coding tools are metered too; over the quota the tool gets a readable message.
-        let out = match crate::billing::charge(&self.st, id.team_id, &id.user_id, crate::billing::Kind::McpCall, 1.0).await {
+        let out = match crate::billing::charge(
+            &self.st,
+            id.team_id,
+            &id.user_id,
+            crate::billing::Kind::McpCall,
+            1.0,
+        )
+        .await
+        {
             Ok(()) => body.await,
             Err(e) => Err(McpError::invalid_params(e.message().to_string(), None)),
         };
@@ -841,7 +849,7 @@ impl HyperMindMcp {
                 tags: a.tags.clone(),
                 type_hint: a.type_hint.clone(),
                 collection_id: None,
-            ..Default::default()
+                ..Default::default()
             };
             match create_item_core(&self.st, id.team_id, &id.user_id, body).await {
                 Ok(item) => Ok(Found {

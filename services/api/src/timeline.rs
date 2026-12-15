@@ -18,11 +18,14 @@ use crate::{
     auth::TeamCtx,
     error::ApiError,
     items::{ItemSummary, load_summaries},
-    search::ITEM_TYPES,
     schema,
+    search::ITEM_TYPES,
 };
 
 pub const PRECISIONS: &[&str] = &["minute", "hour", "day", "month", "year", "estimated"];
+
+/// What `validate_occurred` returns: the time to store (if one was given), its precision, and the time zone name.
+pub type Occurred = (Option<DateTime<Utc>>, String, Option<String>);
 
 /// Checks the optional time fields of a save or an edit. Returns the (time, precision, zone) to store.
 /// A time more than a day in the future or before 1970 is refused (a typo, or a clock far off).
@@ -31,7 +34,7 @@ pub fn validate_occurred(
     precision: Option<&str>,
     zone: Option<&str>,
     now: DateTime<Utc>,
-) -> Result<(Option<DateTime<Utc>>, String, Option<String>), ApiError> {
+) -> Result<Occurred, ApiError> {
     if let Some(t) = at {
         if t > now + Duration::days(1) {
             return Err(ApiError::invalid("occurred_at is in the future"));
@@ -51,7 +54,11 @@ pub fn validate_occurred(
     };
     let zone = match zone.map(str::trim).filter(|z| !z.is_empty()) {
         Some(z) if valid_zone_shape(z) => Some(z.to_string()),
-        Some(_) => return Err(ApiError::invalid("time_zone must be an IANA name such as Asia/Kolkata")),
+        Some(_) => {
+            return Err(ApiError::invalid(
+                "time_zone must be an IANA name such as Asia/Kolkata",
+            ));
+        }
         None => None,
     };
     Ok((at, precision, zone))
@@ -61,7 +68,8 @@ pub fn validate_occurred(
 pub fn valid_zone_shape(z: &str) -> bool {
     !z.is_empty()
         && z.len() <= 64
-        && z.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '/'))
+        && z.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '/'))
 }
 
 /// Smallest widening step that contains a gap. The steps are what a person means by
@@ -77,17 +85,22 @@ pub fn window_label(gap_secs: i64) -> &'static str {
         (365 * 86_400, "1y"),
     ];
     let g = gap_secs.abs();
-    STEPS.iter().find(|(s, _)| g <= *s).map(|(_, l)| *l).unwrap_or("any")
+    STEPS
+        .iter()
+        .find(|(s, _)| g <= *s)
+        .map(|(_, l)| *l)
+        .unwrap_or("any")
 }
 
 async fn zone_ok(st: &AppState, zone: &str) -> Result<bool, ApiError> {
     if !valid_zone_shape(zone) {
         return Ok(false);
     }
-    let (ok,): (bool,) = sqlx::query_as("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
-        .bind(zone)
-        .fetch_one(&st.db)
-        .await?;
+    let (ok,): (bool,) =
+        sqlx::query_as("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
+            .bind(zone)
+            .fetch_one(&st.db)
+            .await?;
     Ok(ok)
 }
 
@@ -96,13 +109,18 @@ async fn require_zone(st: &AppState, zone: Option<&str>) -> Result<String, ApiEr
     if zone_ok(st, z).await? {
         Ok(z.to_string())
     } else {
-        Err(ApiError::invalid("unknown time zone; use an IANA name such as Asia/Kolkata"))
+        Err(ApiError::invalid(
+            "unknown time zone; use an IANA name such as Asia/Kolkata",
+        ))
     }
 }
 
 fn parse_types(types: &Option<String>) -> Result<Option<Vec<String>>, ApiError> {
     let list: Option<Vec<String>> = types.as_deref().map(|t| {
-        t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+        t.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
     });
     if let Some(ts) = &list
         && ts.iter().any(|t| !ITEM_TYPES.contains(&t.as_str()))
@@ -156,7 +174,11 @@ pub async fn near(
                 .await?;
             t
         }
-        _ => return Err(ApiError::invalid("give exactly one of at or local (with tz)")),
+        _ => {
+            return Err(ApiError::invalid(
+                "give exactly one of at or local (with tz)",
+            ));
+        }
     };
     // Two index range scans (the closest `limit` on each side) are enough to find the closest `limit` overall.
     let rows: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
@@ -174,22 +196,38 @@ pub async fn near(
     .bind(&types)
     .fetch_all(&st.db)
     .await?;
-    let mut ranked: Vec<(Uuid, i64)> = rows.iter().map(|(id, t)| (*id, (*t - at).num_seconds())).collect();
+    let mut ranked: Vec<(Uuid, i64)> = rows
+        .iter()
+        .map(|(id, t)| (*id, (*t - at).num_seconds()))
+        .collect();
     ranked.sort_by_key(|(id, off)| (off.abs(), *id));
     ranked.truncate(limit as usize);
 
     let ids: Vec<Uuid> = ranked.iter().map(|(id, _)| *id).collect();
     let mut by_id: std::collections::HashMap<Uuid, ItemSummary> =
-        load_summaries(&st, ctx.team_id, &ids).await?.into_iter().map(|i| (i.id, i)).collect();
+        load_summaries(&st, ctx.team_id, &ids)
+            .await?
+            .into_iter()
+            .map(|i| (i.id, i))
+            .collect();
     let exact = ranked.iter().filter(|(_, o)| o.abs() <= 1800).count();
-    let window = ranked.first().map(|(_, o)| window_label(*o)).unwrap_or("none");
+    let window = ranked
+        .first()
+        .map(|(_, o)| window_label(*o))
+        .unwrap_or("none");
     let items: Vec<NearItem> = ranked
         .iter()
         .filter_map(|(id, off)| {
             by_id.remove(id).map(|item| NearItem {
                 item,
                 offset_seconds: *off,
-                relation: if *off == 0 { "at" } else if *off < 0 { "before" } else { "after" },
+                relation: if *off == 0 {
+                    "at"
+                } else if *off < 0 {
+                    "before"
+                } else {
+                    "after"
+                },
             })
         })
         .collect();
@@ -248,12 +286,20 @@ pub async fn day(
     .await?;
     let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
     let mut by_id: std::collections::HashMap<Uuid, ItemSummary> =
-        load_summaries(&st, ctx.team_id, &ids).await?.into_iter().map(|i| (i.id, i)).collect();
+        load_summaries(&st, ctx.team_id, &ids)
+            .await?
+            .into_iter()
+            .map(|i| (i.id, i))
+            .collect();
     let mut hours: Vec<Value> = Vec::new();
     for (id, hour) in &rows {
-        let Some(item) = by_id.remove(id) else { continue };
+        let Some(item) = by_id.remove(id) else {
+            continue;
+        };
         match hours.last_mut() {
-            Some(h) if h["hour"] == json!(hour) => h["items"].as_array_mut().expect("array").push(json!(item)),
+            Some(h) if h["hour"] == json!(hour) => {
+                h["items"].as_array_mut().expect("array").push(json!(item))
+            }
             _ => hours.push(json!({ "hour": hour, "items": [item] })),
         }
     }
@@ -304,10 +350,16 @@ pub async fn zoom(
     let until = p.until.unwrap_or_else(Utc::now);
     let since = p.since.unwrap_or(until - Duration::days(90));
     if until - since > Duration::days(max_days) {
-        return Err(ApiError::invalid(format!("at most {max_days} days per request at this granularity")));
+        return Err(ApiError::invalid(format!(
+            "at most {max_days} days per request at this granularity"
+        )));
     }
     // Before migration 0009 only the saved time exists.
-    let col = if level >= 9 { "i.occurred_at" } else { "i.created_at" };
+    let col = if level >= 9 {
+        "i.occurred_at"
+    } else {
+        "i.created_at"
+    };
     let local = match &p.tz {
         Some(z) => {
             let z = require_zone(&st, Some(z)).await?;
@@ -318,7 +370,11 @@ pub async fn zoom(
             if !(-840..=840).contains(&tz) {
                 return Err(ApiError::invalid("tz_offset_min must be -840..840"));
             }
-            (format!("(({col} AT TIME ZONE 'UTC') + make_interval(mins => $5))"), String::new(), tz)
+            (
+                format!("(({col} AT TIME ZONE 'UTC') + make_interval(mins => $5))"),
+                String::new(),
+                tz,
+            )
         }
     };
     let sql = format!(
@@ -338,7 +394,9 @@ pub async fn zoom(
         .bind(local.2)
         .fetch_all(&st.db)
         .await?;
-    Ok(Json(json!({ "days": days, "granularity": gran, "since": since, "until": until })))
+    Ok(Json(
+        json!({ "days": days, "granularity": gran, "since": since, "until": until }),
+    ))
 }
 
 // ------------------------------------------------------------------ time-aware ranking
@@ -349,13 +407,21 @@ const TIME_BOOST: f64 = 0.5;
 /// Soft time hint for search ("that countdown reel, around March 2023"): a result seen close to `at` gets up
 /// to 50 % more score, fading out over `spread_days`; one far away keeps its score. Nothing is filtered out,
 /// because a wrong guess of the month must not hide the right answer. Results are re-sorted afterwards.
-pub fn rerank_by_time(results: &mut [crate::search::SearchResult], at: DateTime<Utc>, spread_days: f64) {
+pub fn rerank_by_time(
+    results: &mut [crate::search::SearchResult],
+    at: DateTime<Utc>,
+    spread_days: f64,
+) {
     let tau = spread_days * 86_400.0;
     for r in results.iter_mut() {
         let gap = (r.item.occurred_at - at).num_seconds().abs() as f64;
         r.score *= 1.0 + TIME_BOOST * (-gap / tau).exp();
     }
-    results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    results.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 }
 
 #[cfg(test)]
@@ -382,37 +448,88 @@ mod tests {
     #[test]
     fn occurred_validation() {
         let now = t("2026-12-15T12:00:00Z");
-        let (at, p, z) = validate_occurred(Some(t("2023-02-13T10:00:00Z")), None, Some("Asia/Kolkata"), now).unwrap();
+        let (at, p, z) = validate_occurred(
+            Some(t("2023-02-13T10:00:00Z")),
+            None,
+            Some("Asia/Kolkata"),
+            now,
+        )
+        .unwrap();
         assert_eq!(at, Some(t("2023-02-13T10:00:00Z")));
         assert_eq!((p.as_str(), z.as_deref()), ("minute", Some("Asia/Kolkata")));
-        assert!(validate_occurred(Some(t("2026-12-20T00:00:00Z")), None, None, now).is_err(), "future");
-        assert!(validate_occurred(Some(t("1960-01-01T00:00:00Z")), None, None, now).is_err(), "before 1970");
-        assert!(validate_occurred(None, Some("decade"), None, now).is_err(), "bad precision");
-        assert!(validate_occurred(None, Some("month"), Some("a b"), now).is_err(), "bad zone");
+        assert!(
+            validate_occurred(Some(t("2026-12-20T00:00:00Z")), None, None, now).is_err(),
+            "future"
+        );
+        assert!(
+            validate_occurred(Some(t("1960-01-01T00:00:00Z")), None, None, now).is_err(),
+            "before 1970"
+        );
+        assert!(
+            validate_occurred(None, Some("decade"), None, now).is_err(),
+            "bad precision"
+        );
+        assert!(
+            validate_occurred(None, Some("month"), Some("a b"), now).is_err(),
+            "bad zone"
+        );
         // a few hours ahead is tolerated: phone clocks and zones drift
         assert!(validate_occurred(Some(t("2026-12-15T20:00:00Z")), None, None, now).is_ok());
     }
 
     #[test]
     fn time_hint_lifts_near_results_without_hiding_far_ones() {
-        use crate::{items::{ItemSummary, SavedBy}, search::{Match, SearchResult}};
+        use crate::{
+            items::{ItemSummary, SavedBy},
+            search::{Match, SearchResult},
+        };
         let mk = |n: u128, score: f64, seen: &str| SearchResult {
             item: ItemSummary {
-                id: Uuid::from_u128(n), item_type: "note".into(), status: "ready".into(), extraction_status: None,
-                title: None, source_domain: None, url: None, thumbnail_url: None, summary: None, tags: vec![],
-                saved_by: SavedBy { user_id: "u".into(), display_name: "U".into() },
-                created_at: t("2026-12-01T00:00:00Z"), occurred_at: t(seen), occurred_precision: "day".into(), cluster: None,
+                id: Uuid::from_u128(n),
+                item_type: "note".into(),
+                status: "ready".into(),
+                extraction_status: None,
+                title: None,
+                source_domain: None,
+                url: None,
+                thumbnail_url: None,
+                summary: None,
+                tags: vec![],
+                saved_by: SavedBy {
+                    user_id: "u".into(),
+                    display_name: "U".into(),
+                },
+                created_at: t("2026-12-01T00:00:00Z"),
+                occurred_at: t(seen),
+                occurred_precision: "day".into(),
+                cluster: None,
             },
             score,
-            matched: Match { kind: "chunk".into(), snippet: String::new(), chunk_id: None, image_id: None, start_ms: None },
+            matched: Match {
+                kind: "chunk".into(),
+                snippet: String::new(),
+                chunk_id: None,
+                image_id: None,
+                start_ms: None,
+            },
         };
         // far result scores slightly higher on meaning alone; near result should overtake it
-        let mut v = vec![mk(1, 0.80, "2021-01-01T00:00:00Z"), mk(2, 0.70, "2023-03-10T00:00:00Z")];
+        let mut v = vec![
+            mk(1, 0.80, "2021-01-01T00:00:00Z"),
+            mk(2, 0.70, "2023-03-10T00:00:00Z"),
+        ];
         rerank_by_time(&mut v, t("2023-03-15T00:00:00Z"), 30.0);
-        assert_eq!(v[0].item.id, Uuid::from_u128(2), "near-in-time result moves up");
+        assert_eq!(
+            v[0].item.id,
+            Uuid::from_u128(2),
+            "near-in-time result moves up"
+        );
         assert_eq!(v.len(), 2, "nothing is dropped");
         // a much better meaning match still wins over a merely-near one
-        let mut v = vec![mk(1, 0.95, "2021-01-01T00:00:00Z"), mk(2, 0.40, "2023-03-14T00:00:00Z")];
+        let mut v = vec![
+            mk(1, 0.95, "2021-01-01T00:00:00Z"),
+            mk(2, 0.40, "2023-03-14T00:00:00Z"),
+        ];
         rerank_by_time(&mut v, t("2023-03-15T00:00:00Z"), 30.0);
         assert_eq!(v[0].item.id, Uuid::from_u128(1));
     }

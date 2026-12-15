@@ -29,7 +29,9 @@ fn admin_emails() -> Vec<String> {
 
 /// True if this account may use the console.
 pub async fn is_admin(st: &AppState, user_id: &str) -> Result<bool, ApiError> {
-    let Ok(uid) = Uuid::parse_str(user_id) else { return Ok(false) };
+    let Ok(uid) = Uuid::parse_str(user_id) else {
+        return Ok(false);
+    };
     if crate::schema::level(st).await? < 11 {
         return Ok(false);
     }
@@ -39,7 +41,9 @@ pub async fn is_admin(st: &AppState, user_id: &str) -> Result<bool, ApiError> {
     .bind(uid)
     .fetch_optional(&st.db)
     .await?;
-    Ok(row.is_some_and(|(email, verified, mfa)| verified && (mfa || !st.auth.production) && admin_emails().contains(&email)))
+    Ok(row.is_some_and(|(email, verified, mfa)| {
+        verified && (mfa || !st.auth.production) && admin_emails().contains(&email)
+    }))
 }
 
 impl FromRequestParts<AppState> for AdminUser {
@@ -51,23 +55,62 @@ impl FromRequestParts<AppState> for AdminUser {
             // Same answer as an unknown route: do not advertise the console.
             return Err(ApiError::not_found());
         }
-        Ok(AdminUser { user_id: Uuid::parse_str(&user.user_id).map_err(ApiError::internal)? })
+        Ok(AdminUser {
+            user_id: Uuid::parse_str(&user.user_id).map_err(ApiError::internal)?,
+        })
     }
 }
 
+/// An account as the console lists it: id, email, name, joined, confirmed, two-factor, last sign-in, spaces, items saved.
+type UserRow = (
+    Uuid,
+    String,
+    String,
+    chrono::DateTime<chrono::Utc>,
+    bool,
+    bool,
+    Option<chrono::DateTime<chrono::Utc>>,
+    i64,
+    i64,
+);
+/// A failed item: id, team, type, domain, error, when, attempts.
+type FailureRow = (
+    Uuid,
+    Uuid,
+    String,
+    Option<String>,
+    Option<String>,
+    chrono::DateTime<chrono::Utc>,
+    i32,
+);
+
 /// One number from a constant `SELECT count(*) ...` query.
 async fn count(st: &AppState, sql: &'static str) -> Result<i64, sqlx::Error> {
-    sqlx::query_as::<_, (i64,)>(sql).fetch_one(&st.db).await.map(|r| r.0)
+    sqlx::query_as::<_, (i64,)>(sql)
+        .fetch_one(&st.db)
+        .await
+        .map(|r| r.0)
 }
 
 /// `GET /v1/admin/overview`
 pub async fn overview(State(st): State<AppState>, _a: AdminUser) -> Result<Json<Value>, ApiError> {
     let level = crate::schema::level(&st).await?;
     let users = count(&st, "SELECT count(*) FROM users").await?;
-    let new_7d = count(&st, "SELECT count(*) FROM users WHERE created_at > now() - interval '7 days'").await?;
-    let teams = count(&st, "SELECT count(*) FROM teams WHERE kind = 'team'").await.unwrap_or(0);
-    let spaces = count(&st, "SELECT count(*) FROM teams WHERE kind = 'personal'").await.unwrap_or(0);
-    let items: Vec<(String, i64)> = sqlx::query_as("SELECT status::text, count(*) FROM items GROUP BY 1").fetch_all(&st.db).await?;
+    let new_7d = count(
+        &st,
+        "SELECT count(*) FROM users WHERE created_at > now() - interval '7 days'",
+    )
+    .await?;
+    let teams = count(&st, "SELECT count(*) FROM teams WHERE kind = 'team'")
+        .await
+        .unwrap_or(0);
+    let spaces = count(&st, "SELECT count(*) FROM teams WHERE kind = 'personal'")
+        .await
+        .unwrap_or(0);
+    let items: Vec<(String, i64)> =
+        sqlx::query_as("SELECT status::text, count(*) FROM items GROUP BY 1")
+            .fetch_all(&st.db)
+            .await?;
     let (oldest_queue_secs,): (Option<f64>,) = sqlx::query_as(
         "SELECT extract(epoch FROM now() - min(created_at))::float8 FROM items WHERE status IN ('queued', 'processing')",
     )
@@ -97,10 +140,23 @@ pub async fn overview(State(st): State<AppState>, _a: AdminUser) -> Result<Json<
         )
         .fetch_all(&st.db)
         .await?;
-        out["subscriptions"] = json!(plans.iter().map(|(id, n, cents)| json!({ "plan": id, "count": n, "monthly_cents": cents })).collect::<Vec<_>>());
+        out["subscriptions"] = json!(
+            plans
+                .iter()
+                .map(|(id, n, cents)| json!({ "plan": id, "count": n, "monthly_cents": cents }))
+                .collect::<Vec<_>>()
+        );
         out["mrr_cents"] = json!(plans.iter().map(|p| p.2.unwrap_or(0)).sum::<i64>());
-        out["usage_this_month"] = json!(usage.into_iter().collect::<std::collections::BTreeMap<_, _>>());
-        let past_due = count(&st, "SELECT count(*) FROM subscriptions WHERE status = 'past_due'").await?;
+        out["usage_this_month"] = json!(
+            usage
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>()
+        );
+        let past_due = count(
+            &st,
+            "SELECT count(*) FROM subscriptions WHERE status = 'past_due'",
+        )
+        .await?;
         out["past_due"] = json!(past_due);
     }
     if level >= 11 {
@@ -116,10 +172,14 @@ pub struct UserSearch {
 }
 
 /// `GET /v1/admin/users?q=`: find an account by part of its email (at most 50).
-pub async fn users(State(st): State<AppState>, _a: AdminUser, Query(p): Query<UserSearch>) -> Result<Json<Value>, ApiError> {
+pub async fn users(
+    State(st): State<AppState>,
+    _a: AdminUser,
+    Query(p): Query<UserSearch>,
+) -> Result<Json<Value>, ApiError> {
     crate::schema::require(&st, 11).await?;
     let q = p.q.unwrap_or_default().trim().to_lowercase();
-    let rows: Vec<(Uuid, String, String, chrono::DateTime<chrono::Utc>, bool, bool, Option<chrono::DateTime<chrono::Utc>>, i64, i64)> = sqlx::query_as(
+    let rows: Vec<UserRow> = sqlx::query_as(
         "SELECT u.id, u.email, u.display_name, u.created_at, u.email_verified_at IS NOT NULL, u.mfa_enabled_at IS NOT NULL, u.last_login_at,
                 (SELECT count(*) FROM members m WHERE m.user_id = u.id::text),
                 (SELECT count(*) FROM items i WHERE i.saved_by = u.id::text)
@@ -140,7 +200,7 @@ pub async fn users(State(st): State<AppState>, _a: AdminUser, Query(p): Query<Us
 
 /// `GET /v1/admin/failures`: the latest items that could not be processed, with the (user-safe) error. No content.
 pub async fn failures(State(st): State<AppState>, _a: AdminUser) -> Result<Json<Value>, ApiError> {
-    let rows: Vec<(Uuid, Uuid, String, Option<String>, Option<String>, chrono::DateTime<chrono::Utc>, i32)> = sqlx::query_as(
+    let rows: Vec<FailureRow> = sqlx::query_as(
         "SELECT id, team_id, type::text, source_domain, error, updated_at, attempts FROM items WHERE status = 'failed' ORDER BY updated_at DESC LIMIT 50",
     )
     .fetch_all(&st.db)
@@ -171,10 +231,18 @@ pub async fn grant_plan(
     crate::schema::require(&st, 12).await?;
     let days = b.days.unwrap_or(30);
     if !(1..=365).contains(&days) || b.reason.trim().len() < 5 {
-        return Err(ApiError::invalid("days must be 1-365 and a reason is required"));
+        return Err(ApiError::invalid(
+            "days must be 1-365 and a reason is required",
+        ));
     }
-    let plan: Option<(String,)> = sqlx::query_as("SELECT id FROM plans WHERE id = $1").bind(&b.plan).fetch_optional(&st.db).await?;
-    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM teams WHERE id = $1").bind(team).fetch_optional(&st.db).await?;
+    let plan: Option<(String,)> = sqlx::query_as("SELECT id FROM plans WHERE id = $1")
+        .bind(&b.plan)
+        .fetch_optional(&st.db)
+        .await?;
+    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM teams WHERE id = $1")
+        .bind(team)
+        .fetch_optional(&st.db)
+        .await?;
     if plan.is_none() || exists.is_none() {
         return Err(ApiError::not_found());
     }
@@ -189,12 +257,24 @@ pub async fn grant_plan(
     .bind(days as i32)
     .execute(&st.db)
     .await?;
-    crate::authflows::audit(&st, Some(admin.user_id), Some(team), "admin_granted_plan", json!({ "plan": b.plan, "days": days, "reason": b.reason.trim() }), "").await;
+    crate::authflows::audit(
+        &st,
+        Some(admin.user_id),
+        Some(team),
+        "admin_granted_plan",
+        json!({ "plan": b.plan, "days": days, "reason": b.reason.trim() }),
+        "",
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /v1/admin/items/{id}/retry`: put a failed item back in the queue.
-pub async fn retry_item(State(st): State<AppState>, admin: AdminUser, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
+pub async fn retry_item(
+    State(st): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
     let r: Option<(Uuid,)> = sqlx::query_as(
         "UPDATE items SET status = 'queued', attempts = 0, next_attempt_at = NULL, locked_at = NULL, error = NULL, updated_at = now()
           WHERE id = $1 AND status = 'failed' RETURNING team_id",
@@ -202,7 +282,17 @@ pub async fn retry_item(State(st): State<AppState>, admin: AdminUser, Path(id): 
     .bind(id)
     .fetch_optional(&st.db)
     .await?;
-    let Some((team,)) = r else { return Err(ApiError::not_found()) };
-    crate::authflows::audit(&st, Some(admin.user_id), Some(team), "admin_retried_item", json!({ "item": id }), "").await;
+    let Some((team,)) = r else {
+        return Err(ApiError::not_found());
+    };
+    crate::authflows::audit(
+        &st,
+        Some(admin.user_id),
+        Some(team),
+        "admin_retried_item",
+        json!({ "item": id }),
+        "",
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
