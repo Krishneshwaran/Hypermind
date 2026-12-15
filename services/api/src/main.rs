@@ -169,7 +169,10 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/review/{id}", post(library::review_grade))
         .route("/v1/export", get(library::export))
         .route("/v1/forget", post(library::forget_range))
-        .route("/v1/import", post(library::import))
+        .route(
+            "/v1/import",
+            post(library::import).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
         .route("/v1/inbound", get(library::inbound_address))
         .route("/v1/inbound/email", post(library::inbound_email))
         .route("/v1/search", get(search::search))

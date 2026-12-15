@@ -758,6 +758,7 @@ pub async fn webhook(
     if !fresh {
         return Ok(StatusCode::OK);
     }
+    let outcome: Result<(), ApiError> = async {
     let obj = &event["data"]["object"];
     match kind {
         "checkout.session.completed" => {
@@ -805,6 +806,17 @@ pub async fn webhook(
             }
         }
         _ => {}
+    }
+    Ok(())
+    }
+    .await;
+    if let Err(e) = outcome {
+        // Not handled: forget that we saw it, so the provider's retry gets another go instead of "already handled".
+        let _ = sqlx::query("DELETE FROM billing_events WHERE id = $1")
+            .bind(id)
+            .execute(&st.db)
+            .await;
+        return Err(e);
     }
     Ok(StatusCode::OK)
 }

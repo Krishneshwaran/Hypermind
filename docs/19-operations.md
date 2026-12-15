@@ -15,6 +15,11 @@ no payment, email or hosting provider). Plan and phases: [18-saas-plan.md](18-sa
 | Qdrant | Qdrant Cloud or the container | vectors only; **can be rebuilt from Postgres** | managed |
 | Object storage | Cloudflare R2 or S3 | frames, covers, uploads, raw JSON | managed |
 
+**Behind a proxy, set `TRUST_PROXY=1`** (and `TRUSTED_PROXY_HOPS` if a CDN sits in front of your own proxy). Without it the API sees only
+the proxy's address, so the sign-up limit (8 per hour) and the failed-sign-in lockout would apply to *all* users together. With it, the
+client address is taken from the right of `X-Forwarded-For` (what your own proxies saw), never from what the client claims. The provided
+nginx config sets the header itself. Never expose the API's port directly to the internet when `TRUST_PROXY=1`.
+
 Known limits of the current design (fix before running more than one API instance):
 - Rate limits (sign-up, login, Ask, MCP, invitations) are in the API's memory. Two instances double the allowance.
 - The membership cache (30 s) is per instance; a removal is instant only on the instance that handled it.

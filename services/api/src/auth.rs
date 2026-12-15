@@ -31,8 +31,14 @@ impl FromRequestParts<AppState> for AuthUser {
             return match crate::sessions::session_user(state, token).await? {
                 Some(user_id) => {
                     // One person (or one runaway script) cannot hammer the API: generous for a human, a wall for a loop.
-                    if !state.auth.limits.allow(&format!("req:{user_id}"), 1500, std::time::Duration::from_secs(60)) {
-                        return Err(ApiError::rate_limited("too many requests; slow down and try again in a minute"));
+                    if !state.auth.limits.allow(
+                        &format!("req:{user_id}"),
+                        1500,
+                        std::time::Duration::from_secs(60),
+                    ) {
+                        return Err(ApiError::rate_limited(
+                            "too many requests; slow down and try again in a minute",
+                        ));
                     }
                     Ok(AuthUser { user_id })
                 }
@@ -59,7 +65,9 @@ impl FromRequestParts<AppState> for AuthUser {
                 return Err(ApiError::unauthenticated());
             };
             if !state.mcp_limits.allow(token_id) {
-                return Err(ApiError::rate_limited("too many requests with this token; slow down"));
+                return Err(ApiError::rate_limited(
+                    "too many requests with this token; slow down",
+                ));
             }
             let db = state.db.clone();
             tokio::spawn(async move {
@@ -88,7 +96,11 @@ pub struct TokenTeam(pub Uuid);
 /// deleting or exporting everything.
 pub fn token_route_allowed(method: &str, path: &str) -> bool {
     match (method, path) {
-        ("GET", "/v1/items" | "/v1/search" | "/v1/recall" | "/v1/timeline" | "/v1/timeline/near" | "/v1/timeline/day") => true,
+        (
+            "GET",
+            "/v1/items" | "/v1/search" | "/v1/recall" | "/v1/timeline" | "/v1/timeline/near"
+            | "/v1/timeline/day",
+        ) => true,
         ("POST", "/v1/items") => true,
         ("GET", p) => p.strip_prefix("/v1/items/").is_some_and(|rest| {
             let id = rest.strip_suffix("/similar").unwrap_or(rest);
@@ -120,7 +132,11 @@ impl FromRequestParts<AppState> for TeamCtx {
             (Some(TokenTeam(t)), Some(g)) if g == t => t,
             (Some(_), Some(_)) => return Err(ApiError::forbidden()),
             (None, Some(g)) => g,
-            (None, None) => return Err(ApiError::invalid("X-Team-Id header with a team UUID is required")),
+            (None, None) => {
+                return Err(ApiError::invalid(
+                    "X-Team-Id header with a team UUID is required",
+                ));
+            }
         };
         if !state.members.contains(team_id, &user.user_id) {
             let t0 = std::time::Instant::now();
@@ -233,14 +249,39 @@ mod token_route_tests {
 
     #[test]
     fn personal_tokens_get_a_short_list() {
-        for (m, p) in [("GET", "/v1/items"), ("POST", "/v1/items"), ("GET", "/v1/search"), ("GET", "/v1/recall"), ("GET", "/v1/timeline/near"),
-                       ("GET", "/v1/items/9bdc28d1-27b2-4a25-a624-c9e2bd78072a"), ("GET", "/v1/items/9bdc28d1-27b2-4a25-a624-c9e2bd78072a/similar")] {
+        for (m, p) in [
+            ("GET", "/v1/items"),
+            ("POST", "/v1/items"),
+            ("GET", "/v1/search"),
+            ("GET", "/v1/recall"),
+            ("GET", "/v1/timeline/near"),
+            ("GET", "/v1/items/9bdc28d1-27b2-4a25-a624-c9e2bd78072a"),
+            (
+                "GET",
+                "/v1/items/9bdc28d1-27b2-4a25-a624-c9e2bd78072a/similar",
+            ),
+        ] {
             assert!(ok(m, p), "{m} {p}");
         }
-        for (m, p) in [("DELETE", "/v1/items/9bdc28d1-27b2-4a25-a624-c9e2bd78072a"), ("PATCH", "/v1/items/9bdc28d1-27b2-4a25-a624-c9e2bd78072a"),
-                       ("GET", "/v1/export"), ("POST", "/v1/forget"), ("GET", "/v1/tokens"), ("POST", "/v1/tokens"), ("GET", "/v1/billing"),
-                       ("POST", "/v1/billing/checkout"), ("DELETE", "/v1/me"), ("GET", "/v1/me"), ("POST", "/v1/teams/x/invites"),
-                       ("GET", "/v1/items/not-a-uuid"), ("GET", "/v1/items/9bdc28d1-27b2-4a25-a624-c9e2bd78072a/edits"), ("GET", "/v1/admin/overview")] {
+        for (m, p) in [
+            ("DELETE", "/v1/items/9bdc28d1-27b2-4a25-a624-c9e2bd78072a"),
+            ("PATCH", "/v1/items/9bdc28d1-27b2-4a25-a624-c9e2bd78072a"),
+            ("GET", "/v1/export"),
+            ("POST", "/v1/forget"),
+            ("GET", "/v1/tokens"),
+            ("POST", "/v1/tokens"),
+            ("GET", "/v1/billing"),
+            ("POST", "/v1/billing/checkout"),
+            ("DELETE", "/v1/me"),
+            ("GET", "/v1/me"),
+            ("POST", "/v1/teams/x/invites"),
+            ("GET", "/v1/items/not-a-uuid"),
+            (
+                "GET",
+                "/v1/items/9bdc28d1-27b2-4a25-a624-c9e2bd78072a/edits",
+            ),
+            ("GET", "/v1/admin/overview"),
+        ] {
             assert!(!ok(m, p), "{m} {p}");
         }
     }

@@ -54,6 +54,8 @@ pub struct AuthRuntime {
     pub limits: KeyedLimiter,
     /// Trust `X-Forwarded-For` (set when the API runs behind the host's proxy).
     pub trust_proxy: bool,
+    /// How many trusted proxies sit in front (`TRUSTED_PROXY_HOPS`, default 1): the client address is that many entries from the right of `X-Forwarded-For`.
+    pub proxy_hops: usize,
     /// Show where a person can verify their email by returning nothing secret; true in development only.
     pub production: bool,
 }
@@ -66,6 +68,7 @@ impl Default for AuthRuntime {
             mailer: Mailer::Log,
             limits: KeyedLimiter::default(),
             trust_proxy: false,
+            proxy_hops: 1,
             production: false,
         }
     }
@@ -114,6 +117,11 @@ impl AuthRuntime {
             mailer,
             limits: KeyedLimiter::default(),
             trust_proxy: std::env::var("TRUST_PROXY").as_deref() == Ok("1"),
+            proxy_hops: std::env::var("TRUSTED_PROXY_HOPS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|n| (1..=5).contains(n))
+                .unwrap_or(1),
             production,
         }
     }
@@ -162,11 +170,9 @@ impl FromRequestParts<AppState> for ClientIp {
                 .headers
                 .get("x-forwarded-for")
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split(',').next())
-                .map(str::trim)
-                .filter(|s| s.parse::<IpAddr>().is_ok())
+                .and_then(|v| forwarded_client(v, state.auth.proxy_hops))
         {
-            return Ok(Self(ip.to_string()));
+            return Ok(Self(ip));
         }
         Ok(Self(
             parts
@@ -176,6 +182,17 @@ impl FromRequestParts<AppState> for ClientIp {
                 .unwrap_or_else(|| "unknown".into()),
         ))
     }
+}
+
+/// The client address from `X-Forwarded-For`, counting `hops` trusted proxies from the RIGHT. Each proxy appends the address
+/// it saw, so the left side is whatever the client claims and can be forged; the right side is what our own proxies saw.
+pub fn forwarded_client(header: &str, hops: usize) -> Option<String> {
+    header
+        .rsplit(',')
+        .nth(hops.max(1) - 1)
+        .map(str::trim)
+        .filter(|s| s.parse::<IpAddr>().is_ok())
+        .map(str::to_string)
 }
 
 /// `203.0.113.0/24` for IPv4, the first 48 bits for IPv6: enough to tell devices apart, not to identify a person.
@@ -1269,6 +1286,30 @@ mod tests {
         assert!(
             l.allow("c", 1, Duration::from_millis(1)),
             "the window slid past the old event"
+        );
+    }
+
+    #[test]
+    fn forwarded_for_trusts_only_our_own_proxies() {
+        // a client that forges the left side cannot choose the address we use
+        assert_eq!(
+            forwarded_client("6.6.6.6, 203.0.113.9", 1).as_deref(),
+            Some("203.0.113.9")
+        );
+        assert_eq!(
+            forwarded_client("203.0.113.9", 1).as_deref(),
+            Some("203.0.113.9")
+        );
+        // a CDN in front of our proxy: two hops, the client is second from the right
+        assert_eq!(
+            forwarded_client("6.6.6.6, 198.51.100.7, 10.0.0.2", 2).as_deref(),
+            Some("198.51.100.7")
+        );
+        assert_eq!(forwarded_client("not-an-ip", 1), None);
+        assert_eq!(
+            forwarded_client("203.0.113.9", 3),
+            None,
+            "fewer entries than trusted hops"
         );
     }
 

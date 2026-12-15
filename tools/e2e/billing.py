@@ -145,6 +145,11 @@ try:
     st, b = call("GET", "/v1/billing", token=tok, team=team)
     check("deleted subscription: back to Free", b["plan"]["id"] == "free" and b["status"] == "canceled", b)
     check("an event for an unknown space is accepted and ignored", webhook(ev(f"evt_x{RUN}", "customer.subscription.updated", dict(sub, id="sub_nobody", customer="cus_nobody", metadata={})))[0] == 200)
+    # a handler that fails must not leave the event marked as done, or Stripe's retry would be told "already handled"
+    ghost = dict(sub, id=f"sub_ghost_{RUN}", customer=f"cus_ghost_{RUN}", metadata={"team_id": "00000000-0000-0000-0000-0000000000aa"})
+    st, _ = webhook(ev(f"evt_ghost{RUN}", "customer.subscription.created", ghost))
+    check("webhook: a failing event answers an error so the provider retries", st >= 500, st)
+    check("webhook: ...and is not remembered as handled", sql(f"select count(*) from billing_events where id='evt_ghost{RUN}'") == "0")
     # a plan switch by price id
     sub3 = dict(sub, id=f"sub3_{RUN}", items={"data": [{"price": {"id": "price_team_local"}}]})
     webhook(ev(f"evt_t{RUN}", "customer.subscription.updated", sub3))
