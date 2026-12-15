@@ -354,6 +354,8 @@ mod tests {
                     display_name: "U".into(),
                 },
                 created_at: chrono::Utc::now(),
+                occurred_at: chrono::Utc::now(),
+                occurred_precision: "estimated".into(),
                 cluster: None,
             },
             score: 1.0,

@@ -92,56 +92,6 @@ pub async fn personal_space(
     ))
 }
 
-// ------------------------------------------------------------------ timeline (17 section 4.1)
-
-#[derive(Deserialize)]
-pub struct TimelineParams {
-    since: Option<DateTime<Utc>>,
-    until: Option<DateTime<Utc>>,
-    /// Viewer's offset from UTC in minutes (e.g. 330 for India), so days match the user's calendar.
-    tz_offset_min: Option<i32>,
-}
-
-#[derive(Serialize, sqlx::FromRow)]
-pub struct Day {
-    date: chrono::NaiveDate,
-    count: i64,
-    types: Value,
-}
-
-/// `GET /v1/timeline`: items per day in a range (defaults: the last 90 days).
-pub async fn timeline(
-    State(st): State<AppState>,
-    ctx: TeamCtx,
-    Query(p): Query<TimelineParams>,
-) -> Result<Json<Value>, ApiError> {
-    let tz = p.tz_offset_min.unwrap_or(0);
-    if !(-840..=840).contains(&tz) {
-        return Err(ApiError::invalid("tz_offset_min must be -840..840"));
-    }
-    let until = p.until.unwrap_or_else(Utc::now);
-    let since = p.since.unwrap_or(until - chrono::Duration::days(90));
-    if until - since > chrono::Duration::days(800) {
-        return Err(ApiError::invalid("at most 800 days per request"));
-    }
-    let days: Vec<Day> = sqlx::query_as(
-        "SELECT d.date, sum(d.n)::bigint AS count, jsonb_object_agg(d.type, d.n) AS types
-           FROM (SELECT (i.created_at + make_interval(mins => $4))::date AS date, i.type::text AS type, count(*) AS n
-                   FROM items i WHERE i.team_id = $1 AND i.created_at >= $2 AND i.created_at < $3
-                  GROUP BY 1, 2) d
-          GROUP BY d.date ORDER BY d.date DESC",
-    )
-    .bind(ctx.team_id)
-    .bind(since)
-    .bind(until)
-    .bind(tz)
-    .fetch_all(&st.db)
-    .await?;
-    Ok(Json(
-        json!({ "days": days, "since": since, "until": until }),
-    ))
-}
-
 // ------------------------------------------------------------------ creators and savers (17 section 4.4)
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -739,6 +689,7 @@ pub async fn import(
                 tags: b.tags.clone(),
                 type_hint: None,
                 collection_id: None,
+            ..Default::default()
             },
         )
         .await;
@@ -865,6 +816,7 @@ pub async fn inbound_email(
             tags: vec!["email".into()],
             type_hint: None,
             collection_id: None,
+            ..Default::default()
         },
     )
     .await?;

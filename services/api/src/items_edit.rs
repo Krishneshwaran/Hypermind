@@ -34,6 +34,10 @@ pub struct UpdateItem {
     text: Option<String>,
     /// Display names for speaker labels, e.g. {"Speaker 1": "Ravi"} (docs/16 section 6).
     speaker_names: Option<HashMap<String, String>>,
+    /// Correct when this was seen (docs/18 section 4.2); sets the precision to `minute` unless one is given.
+    occurred_at: Option<chrono::DateTime<chrono::Utc>>,
+    occurred_precision: Option<String>,
+    time_zone: Option<String>,
 }
 
 /// Distinguishes a missing field (no change) from `null` (clear).
@@ -101,7 +105,23 @@ pub async fn update(
     {
         return Err(ApiError::invalid("title must be 1-300 characters"));
     }
-    if b.text.is_some() || b.speaker_names.is_some() || b.title.is_some() {
+    let time_edit = b.occurred_at.is_some() || b.occurred_precision.is_some() || b.time_zone.is_some();
+    let time = if time_edit {
+        schema::require(&st, 9).await?;
+        if b.occurred_at.is_none() && b.occurred_precision.is_none() && b.time_zone.is_none() {
+            None
+        } else {
+            Some(crate::timeline::validate_occurred(
+                b.occurred_at,
+                b.occurred_precision.as_deref(),
+                b.time_zone.as_deref(),
+                chrono::Utc::now(),
+            )?)
+        }
+    } else {
+        None
+    };
+    if b.text.is_some() || b.speaker_names.is_some() || b.title.is_some() || time_edit {
         may_change(&st, &ctx, &row.saved_by).await?;
     }
     let mut tx = st.db.begin().await?;
@@ -134,6 +154,21 @@ pub async fn update(
         .bind(id)
         .bind(ctx.team_id)
         .bind(title.trim())
+        .execute(&mut *tx)
+        .await?;
+    }
+    if let Some((at, precision, zone)) = &time {
+        // Only the fields that were sent change; the precision always follows an edit of the time.
+        sqlx::query(
+            "UPDATE items SET occurred_at = COALESCE($3, occurred_at), occurred_precision = $4,
+                    occurred_tz = COALESCE($5, occurred_tz), updated_at = now()
+              WHERE id = $1 AND team_id = $2",
+        )
+        .bind(id)
+        .bind(ctx.team_id)
+        .bind(at)
+        .bind(precision)
+        .bind(zone)
         .execute(&mut *tx)
         .await?;
     }
@@ -382,6 +417,7 @@ pub async fn share(
             tags: src.tags,
             type_hint: src.type_hint,
             collection_id: None,
+            ..Default::default()
         },
     )
     .await?;

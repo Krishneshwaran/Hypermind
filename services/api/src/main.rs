@@ -15,6 +15,7 @@ mod search;
 mod sessions;
 mod settings;
 mod storage;
+mod timeline;
 mod tokens;
 mod uploads;
 mod urls;
@@ -103,7 +104,9 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/v1/uploads/{id}/complete", post(uploads::complete))
         .route("/v1/spaces/personal", post(library::personal_space))
-        .route("/v1/timeline", get(library::timeline))
+        .route("/v1/timeline", get(timeline::zoom))
+        .route("/v1/timeline/near", get(timeline::near))
+        .route("/v1/timeline/day", get(timeline::day))
         .route("/v1/people", get(library::people))
         .route("/v1/topics", get(library::topics))
         .route("/v1/topics/{id}", get(library::topic))
@@ -440,6 +443,8 @@ mod tests {
             ),
             ("POST", "/v1/spaces/personal"),
             ("GET", "/v1/timeline"),
+            ("GET", "/v1/timeline/near"),
+            ("GET", "/v1/timeline/day"),
             ("GET", "/v1/topics"),
             ("GET", "/v1/recaps"),
             ("GET", "/v1/resurface"),

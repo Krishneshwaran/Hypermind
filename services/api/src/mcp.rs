@@ -837,6 +837,7 @@ impl HyperMindMcp {
                 tags: a.tags.clone(),
                 type_hint: a.type_hint.clone(),
                 collection_id: None,
+            ..Default::default()
             };
             match create_item_core(&self.st, id.team_id, &id.user_id, body).await {
                 Ok(item) => Ok(Found {

@@ -890,7 +890,7 @@ paths:
       tags: [library]
       operationId: personalSpace
       summary: The caller's private space ("My mind"), created on first use (migration 0008)
-      description: Not sent with X-Team-Id. The space appears in `GET /v1/me` with `kind: personal`.
+      description: "Not sent with X-Team-Id. The space appears in `GET /v1/me` with `kind: personal`."
       responses:
         "200":
           description: OK
@@ -908,12 +908,15 @@ paths:
     get:
       tags: [library]
       operationId: timeline
-      summary: Items saved per day (default the last 90 days, at most 800 days)
+      summary: Items per day, month or year by the time they were SEEN (default the last 90 days)
+      description: Uses `occurred_at` (docs/18 section 4); before migration 0009 it falls back to the saved time.
       parameters:
         - $ref: "#/components/parameters/TeamHeader"
         - { name: since, in: query, schema: { type: string, format: date-time } }
         - { name: until, in: query, schema: { type: string, format: date-time } }
-        - { name: tz_offset_min, in: query, description: Viewer's UTC offset in minutes (330 for India)., schema: { type: integer, minimum: -840, maximum: 840 } }
+        - { name: tz_offset_min, in: query, description: Viewer's UTC offset in minutes (330 for India). Ignored when tz is given., schema: { type: integer, minimum: -840, maximum: 840 } }
+        - { name: tz, in: query, description: "IANA zone name; handles daylight saving.", schema: { type: string } }
+        - { name: granularity, in: query, description: "Bucket size; at most 800 days (day), 40 years (month) or 200 years (year) per request.", schema: { type: string, enum: [day, month, year], default: day } }
       responses:
         "200":
           description: OK
@@ -934,6 +937,85 @@ paths:
                         date: { type: string, format: date }
                         count: { type: integer }
                         types: { type: object, additionalProperties: { type: integer } }
+
+  /v1/timeline/near:
+    get:
+      tags: [library]
+      operationId: timelineNear
+      summary: The items closest in time to a moment, before and after it
+      description: |
+        "What was I doing around Feb 13, 2023, 10 a.m.?" Give an instant (`at`) or a wall-clock time (`local`) with
+        its zone (`tz`). The answer is the closest `limit` items by `occurred_at`; `window` is the smallest step
+        (30m, 3h, 1d, 3d, 14d, 60d, 1y, any, or none when the team has no items) that contains the nearest one,
+        so a client can say "nothing at 10:00, the nearest is 9:12 the same day".
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - { name: at, in: query, description: RFC 3339 instant. Exactly one of at or local., schema: { type: string, format: date-time } }
+        - { name: local, in: query, description: "Wall-clock time without offset, e.g. 2023-02-13T10:00:00; read in `tz`.", schema: { type: string } }
+        - { name: tz, in: query, description: "IANA zone for `local` (default UTC).", schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 12 } }
+        - { name: types, in: query, description: Comma-separated item types., schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [at, window, exact_count, items]
+                properties:
+                  at: { type: string, format: date-time }
+                  window: { type: string, enum: [30m, 3h, 1d, 3d, 14d, 60d, 1y, any, none] }
+                  exact_count: { type: integer, description: Items within 30 minutes of the moment. }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [item, offset_seconds, relation]
+                      properties:
+                        item: { $ref: "#/components/schemas/ItemSummary" }
+                        offset_seconds: { type: integer, description: Negative = before the moment, positive = after. }
+                        relation: { type: string, enum: [before, at, after] }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/NeedsMigration" }
+
+  /v1/timeline/day:
+    get:
+      tags: [library]
+      operationId: timelineDay
+      summary: One local day, grouped by hour, with the previous and next day that has items
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - { name: date, in: query, required: true, schema: { type: string, format: date } }
+        - { name: tz, in: query, description: "IANA zone that defines the day (default UTC).", schema: { type: string } }
+      responses:
+        "200":
+          description: OK (at most 500 items per day)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [date, tz, total, hours]
+                properties:
+                  date: { type: string, format: date }
+                  tz: { type: string }
+                  total: { type: integer }
+                  hours:
+                    type: array
+                    items:
+                      type: object
+                      required: [hour, items]
+                      properties:
+                        hour: { type: integer, minimum: 0, maximum: 23 }
+                        items:
+                          type: array
+                          items: { $ref: "#/components/schemas/ItemSummary" }
+                  previous_day: { type: [string, "null"], format: date }
+                  next_day: { type: [string, "null"], format: date }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/NeedsMigration" }
 
   /v1/people:
     get:
@@ -1753,10 +1835,26 @@ components:
             - $ref: "#/components/schemas/ItemType"
             - type: "null"
         collection_id: { type: [string, "null"], format: uuid }
+        occurred_at:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            When the person saw / heard / did this, if not now (docs/18 section 4). Not more than a day in the
+            future, not before 1970. Needs migration 0009 (409 `needs_migration` otherwise).
+        occurred_precision:
+          oneOf:
+            - $ref: "#/components/schemas/OccurredPrecision"
+            - type: "null"
+        time_zone: { type: [string, "null"], description: "IANA name of the person's zone at that moment, e.g. Asia/Kolkata." }
+
+    OccurredPrecision:
+      type: string
+      enum: [minute, hour, day, month, year, estimated]
+      description: How exact `occurred_at` is. `estimated` = guessed (for example set from the saved time on import).
 
     ItemSummary:
       type: object
-      required: [id, type, status, extraction_status, tags, saved_by, created_at]
+      required: [id, type, status, extraction_status, tags, saved_by, created_at, occurred_at, occurred_precision]
       properties:
         id: { type: string, format: uuid }
         type: { $ref: "#/components/schemas/ItemType" }
@@ -1774,7 +1872,9 @@ components:
           type: array
           items: { type: string }
         saved_by: { $ref: "#/components/schemas/SavedBy" }
-        created_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time, description: When it was saved. }
+        occurred_at: { type: string, format: date-time, description: "When the person saw it (docs/18 section 4). Equals created_at for items from before migration 0009." }
+        occurred_precision: { $ref: "#/components/schemas/OccurredPrecision" }
         cluster:
           oneOf:
             - $ref: "#/components/schemas/ClusterRef"

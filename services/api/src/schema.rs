@@ -7,7 +7,7 @@ use crate::{AppState, error::ApiError};
 
 static LEVEL: AtomicI32 = AtomicI32::new(0);
 
-/// 6 = base schema, 7 = `team_settings`, 8 = knowledge pipeline (0008).
+/// 6 = base schema, 7 = `team_settings`, 8 = knowledge pipeline (0008), 9 = time model (0009).
 pub async fn level(st: &AppState) -> Result<i32, ApiError> {
     let cached = LEVEL.load(Ordering::Relaxed);
     if cached != 0 {
@@ -16,12 +16,15 @@ pub async fn level(st: &AppState) -> Result<i32, ApiError> {
     let rows: Vec<(String,)> = sqlx::query_as(
         "SELECT table_name || '.' || column_name FROM information_schema.columns
           WHERE table_schema = 'public' AND ((table_name = 'items' AND column_name = 'source_meta')
+             OR (table_name = 'items' AND column_name = 'occurred_at')
              OR (table_name = 'team_settings' AND column_name IN ('team_id', 'audio_provider')))",
     )
     .fetch_all(&st.db)
     .await?;
     let has = |k: &str| rows.iter().any(|r| r.0 == k);
-    let lv = if has("items.source_meta") && has("team_settings.audio_provider") {
+    let lv = if has("items.occurred_at") && has("items.source_meta") && has("team_settings.audio_provider") {
+        9
+    } else if has("items.source_meta") && has("team_settings.audio_provider") {
         8
     } else if has("team_settings.team_id") {
         7

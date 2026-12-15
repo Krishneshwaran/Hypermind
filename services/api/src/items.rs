@@ -36,6 +36,7 @@ const MAX_TAGS: usize = 20;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(Default)]
 pub struct CreateItem {
     pub url: Option<String>,
     pub upload_id: Option<Uuid>,
@@ -46,6 +47,12 @@ pub struct CreateItem {
     pub tags: Vec<String>,
     pub type_hint: Option<String>,
     pub collection_id: Option<Uuid>,
+    /// When the person saw / heard / did this, if not now (docs/18 section 4.2). Needs migration 0009.
+    pub occurred_at: Option<DateTime<Utc>>,
+    /// `minute | hour | day | month | year | estimated`; defaults to `minute` when `occurred_at` is given.
+    pub occurred_precision: Option<String>,
+    /// IANA time zone of the person at that moment, e.g. `Asia/Kolkata`.
+    pub time_zone: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -75,7 +82,11 @@ pub struct ItemSummary {
     pub summary: Option<String>,
     pub tags: Vec<String>,
     pub saved_by: SavedBy,
+    /// When it was saved.
     pub created_at: DateTime<Utc>,
+    /// When the person saw it (docs/18 section 4); equals `created_at` for items from before migration 0009.
+    pub occurred_at: DateTime<Utc>,
+    pub occurred_precision: String,
     pub cluster: Option<ClusterRef>,
 }
 
@@ -94,6 +105,10 @@ struct SummaryRow {
     saved_by: String,
     display_name: Option<String>,
     created_at: DateTime<Utc>,
+    #[sqlx(default)]
+    occurred_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    occurred_precision: Option<String>,
     cluster_id: Option<Uuid>,
     cluster_label: Option<String>,
 }
@@ -120,6 +135,8 @@ impl SummaryRow {
                 display_name: r.display_name.unwrap_or_else(|| r.saved_by.clone()),
                 user_id: r.saved_by,
             },
+            occurred_at: r.occurred_at.unwrap_or(r.created_at),
+            occurred_precision: r.occurred_precision.unwrap_or_else(|| "estimated".into()),
             created_at: r.created_at,
             cluster: r
                 .cluster_id
@@ -129,9 +146,17 @@ impl SummaryRow {
     }
 }
 
-const SUMMARY_SELECT: &str = "SELECT i.id, i.type::text AS item_type, i.status::text AS status,
+/// The summary query; from migration 0009 on it also reads the time columns.
+fn summary_select(level: i32) -> String {
+    let time = if level >= 9 { ", i.occurred_at, i.occurred_precision" } else { "" };
+    format!("{SUMMARY_SELECT_BASE}{time}{SUMMARY_FROM}")
+}
+
+const SUMMARY_SELECT_BASE: &str = "SELECT i.id, i.type::text AS item_type, i.status::text AS status,
        i.extraction_status::text AS extraction_status, i.title, i.source_domain, i.url, i.summary, i.tags, i.thumbnail_key,
-       i.saved_by, m.display_name, i.created_at, c.id AS cluster_id, c.label AS cluster_label
+       i.saved_by, m.display_name, i.created_at, c.id AS cluster_id, c.label AS cluster_label";
+
+const SUMMARY_FROM: &str = "
   FROM items i
   LEFT JOIN members m ON m.team_id = i.team_id AND m.user_id = i.saved_by
   LEFT JOIN clusters c ON c.id = i.cluster_id AND c.team_id = i.team_id";
@@ -142,8 +167,9 @@ pub async fn load_summaries(
     team: Uuid,
     ids: &[Uuid],
 ) -> Result<Vec<ItemSummary>, ApiError> {
+    let select = summary_select(crate::schema::level(st).await?);
     let rows: Vec<SummaryRow> = // Only constant SQL is concatenated here; values are bound parameters.
-    sqlx::query_as(sqlx::AssertSqlSafe(format!("{SUMMARY_SELECT} WHERE i.team_id = $1 AND i.id = ANY($2)")))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("{select} WHERE i.team_id = $1 AND i.id = ANY($2)")))
         .bind(team)
         .bind(ids)
         .fetch_all(&st.db)
@@ -293,6 +319,18 @@ pub async fn create_item_core(
         }
     }
 
+    // Time of the experience (docs/18 section 4): only a client or import that knows better sends it.
+    let time_given = body.occurred_at.is_some() || body.occurred_precision.is_some() || body.time_zone.is_some();
+    if time_given && level < 9 {
+        return Err(ApiError::needs_migration());
+    }
+    let (occurred_at, occurred_precision, occurred_tz) = crate::timeline::validate_occurred(
+        body.occurred_at,
+        body.occurred_precision.as_deref(),
+        body.time_zone.as_deref(),
+        Utc::now(),
+    )?;
+
     let mut tx = st.db.begin().await?;
     if let Some(cid) = body.collection_id {
         let ok: Option<(Uuid,)> =
@@ -303,10 +341,15 @@ pub async fn create_item_core(
                 .await?;
         ok.ok_or_else(ApiError::not_found)?;
     }
-    let inserted: Result<(Uuid,), sqlx::Error> = sqlx::query_as(
+    let insert_sql = if level >= 9 {
+        "INSERT INTO items (team_id, saved_by, source_kind, url, url_normalized, url_hash, shared_text, note, tags, type_hint, upload_id, title,
+                            occurred_at, occurred_precision, occurred_tz)
+         VALUES ($1, $2, $3::source_kind, $4, $5, $6, $7, $8, $9, $10::item_type, $11, $12, COALESCE($13, now()), $14, $15) RETURNING id"
+    } else {
         "INSERT INTO items (team_id, saved_by, source_kind, url, url_normalized, url_hash, shared_text, note, tags, type_hint, upload_id, title)
-         VALUES ($1, $2, $3::source_kind, $4, $5, $6, $7, $8, $9, $10::item_type, $11, $12) RETURNING id",
-    )
+         VALUES ($1, $2, $3::source_kind, $4, $5, $6, $7, $8, $9, $10::item_type, $11, $12) RETURNING id"
+    };
+    let mut insert = sqlx::query_as(insert_sql)
     .bind(team)
     .bind(user)
     .bind(source_kind)
@@ -318,9 +361,11 @@ pub async fn create_item_core(
     .bind(&body.tags)
     .bind(&type_hint)
     .bind(upload.as_ref().map(|u| u.0))
-    .bind(upload.as_ref().map(|u| u.1.clone()))
-    .fetch_one(&mut *tx)
-    .await;
+    .bind(upload.as_ref().map(|u| u.1.clone()));
+    if level >= 9 {
+        insert = insert.bind(occurred_at).bind(&occurred_precision).bind(&occurred_tz);
+    }
+    let inserted: Result<(Uuid,), sqlx::Error> = insert.fetch_one(&mut *tx).await;
     let (id,) = match inserted {
         Ok(v) => v,
         // Lost a race with a concurrent save of the same URL (unique index items_team_url_uniq).
@@ -615,8 +660,9 @@ pub async fn list_items(
     } else {
         " AND ($12::text IS NULL OR true) AND ($13::text IS NULL OR true)"
     };
+    let select = summary_select(crate::schema::level(&st).await?);
     let rows: Vec<SummaryRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{SUMMARY_SELECT}
+        "{select}
           WHERE i.team_id = $1
             AND ($2::text[] IS NULL OR i.type::text = ANY($2))
             AND ($3::text IS NULL OR i.saved_by = $3)
