@@ -30,7 +30,16 @@ export async function api(path, init = {}) {
 /** Saves a link or a text, with optional note and tags. */
 export async function save({ url, text, note, tags }) {
   const body = url ? { url, note: note || undefined, tags: tags || [] } : { text, note: note || undefined, tags: tags || [] }
-  const r = await api('/v1/items', { method: 'POST', body: JSON.stringify(body) })
+  // The moment of seeing it (docs/18 section 4): the click, in the person's own time zone.
+  const timed = { ...body, occurred_at: new Date().toISOString(), time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+  let r
+  try {
+    r = await api('/v1/items', { method: 'POST', body: JSON.stringify(timed) })
+  } catch (e) {
+    // An API that has not applied migration 0009 refuses the time fields: save without them.
+    if (!/migration/i.test(String(e.message))) throw e
+    r = await api('/v1/items', { method: 'POST', body: JSON.stringify(body) })
+  }
   return r?.duplicate ? { status: 'duplicate', id: r.id } : { status: 'saved', id: r.item.id }
 }
 

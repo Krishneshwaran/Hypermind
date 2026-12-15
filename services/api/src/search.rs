@@ -76,6 +76,11 @@ pub struct SearchParams {
     creator: Option<String>,
     hashtag: Option<String>,
     limit: Option<u64>,
+    /// A moment (RFC 3339) the memory is roughly from: results seen close to it rank higher, none are hidden
+    /// (docs/18 section 4.3).
+    near: Option<String>,
+    /// How wide "close" is, in days (default 30).
+    near_days: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -272,7 +277,22 @@ pub async fn search(
         ),
         None => None,
     };
-    let results = search_core(
+    let near = match p.near.as_deref() {
+        Some(s) => Some(
+            DateTime::parse_from_rfc3339(s)
+                .map_err(|_| ApiError::invalid("near must be an ISO 8601 timestamp"))?
+                .with_timezone(&chrono::Utc),
+        ),
+        None => None,
+    };
+    let near_days = p.near_days.unwrap_or(30.0);
+    if !(0.01..=3650.0).contains(&near_days) {
+        return Err(ApiError::invalid("near_days must be between 0.01 and 3650"));
+    }
+    // With a time hint, fetch a wider candidate list, re-rank by time, then cut to the asked size.
+    let wanted = limit;
+    let limit = if near.is_some() { (limit * 4).min(100) } else { limit };
+    let mut results = search_core(
         &st,
         ctx.team_id,
         &SearchQuery {
@@ -292,6 +312,10 @@ pub async fn search(
         },
     )
     .await?;
+    if let Some(at) = near {
+        crate::timeline::rerank_by_time(&mut results, at, near_days);
+        results.truncate(wanted as usize);
+    }
     Ok(Json(SearchResponse { results }))
 }
 

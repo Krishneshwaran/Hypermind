@@ -341,6 +341,23 @@ pub async fn zoom(
     Ok(Json(json!({ "days": days, "granularity": gran, "since": since, "until": until })))
 }
 
+// ------------------------------------------------------------------ time-aware ranking
+
+/// How much a memory's closeness in time can lift its rank: up to +50 % of its score.
+const TIME_BOOST: f64 = 0.5;
+
+/// Soft time hint for search ("that countdown reel, around March 2023"): a result seen close to `at` gets up
+/// to 50 % more score, fading out over `spread_days`; one far away keeps its score. Nothing is filtered out,
+/// because a wrong guess of the month must not hide the right answer. Results are re-sorted afterwards.
+pub fn rerank_by_time(results: &mut [crate::search::SearchResult], at: DateTime<Utc>, spread_days: f64) {
+    let tau = spread_days * 86_400.0;
+    for r in results.iter_mut() {
+        let gap = (r.item.occurred_at - at).num_seconds().abs() as f64;
+        r.score *= 1.0 + TIME_BOOST * (-gap / tau).exp();
+    }
+    results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +391,30 @@ mod tests {
         assert!(validate_occurred(None, Some("month"), Some("a b"), now).is_err(), "bad zone");
         // a few hours ahead is tolerated: phone clocks and zones drift
         assert!(validate_occurred(Some(t("2026-12-15T20:00:00Z")), None, None, now).is_ok());
+    }
+
+    #[test]
+    fn time_hint_lifts_near_results_without_hiding_far_ones() {
+        use crate::{items::{ItemSummary, SavedBy}, search::{Match, SearchResult}};
+        let mk = |n: u128, score: f64, seen: &str| SearchResult {
+            item: ItemSummary {
+                id: Uuid::from_u128(n), item_type: "note".into(), status: "ready".into(), extraction_status: None,
+                title: None, source_domain: None, url: None, thumbnail_url: None, summary: None, tags: vec![],
+                saved_by: SavedBy { user_id: "u".into(), display_name: "U".into() },
+                created_at: t("2026-12-01T00:00:00Z"), occurred_at: t(seen), occurred_precision: "day".into(), cluster: None,
+            },
+            score,
+            matched: Match { kind: "chunk".into(), snippet: String::new(), chunk_id: None, image_id: None, start_ms: None },
+        };
+        // far result scores slightly higher on meaning alone; near result should overtake it
+        let mut v = vec![mk(1, 0.80, "2021-01-01T00:00:00Z"), mk(2, 0.70, "2023-03-10T00:00:00Z")];
+        rerank_by_time(&mut v, t("2023-03-15T00:00:00Z"), 30.0);
+        assert_eq!(v[0].item.id, Uuid::from_u128(2), "near-in-time result moves up");
+        assert_eq!(v.len(), 2, "nothing is dropped");
+        // a much better meaning match still wins over a merely-near one
+        let mut v = vec![mk(1, 0.95, "2021-01-01T00:00:00Z"), mk(2, 0.40, "2023-03-14T00:00:00Z")];
+        rerank_by_time(&mut v, t("2023-03-15T00:00:00Z"), 30.0);
+        assert_eq!(v[0].item.id, Uuid::from_u128(1));
     }
 
     #[test]

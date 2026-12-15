@@ -3,13 +3,13 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { errorMessage } from '@/api/client'
 import { markOpened, useDeleteItem, useEdits, useItem, useShareItem, useSimilar, useUpdateItem } from '@/api/hooks'
-import type { Chunk, ItemDetail } from '@/api/types'
+import type { Chunk, ItemDetail, OccurredPrecision } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Textarea } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { TYPE_LABEL, clock, timeAgo } from '@/lib/format'
+import { TYPE_LABEL, clock, formatOccurred, timeAgo } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { ErrorNotice, StatusBadge, TypeIcon } from '../components/common'
 import { ItemCard } from '../components/ItemCard'
@@ -84,6 +84,49 @@ export function ItemPage() {
   )
 }
 
+const PRECISION_CHOICES: { value: OccurredPrecision; label: string }[] = [
+  { value: 'minute', label: 'Exact time' }, { value: 'hour', label: 'About the hour' }, { value: 'day', label: 'That day' },
+  { value: 'month', label: 'That month' }, { value: 'year', label: 'That year' },
+]
+
+/** "Seen: 13 Feb 2023, 10:00": when the person saw it, which may differ from when they saved it (docs/18 section 4). */
+function SeenAt({ item, canChange }: { item: ItemDetail; canChange: boolean }) {
+  const { team } = useSession()
+  const update = useUpdateItem(team.id, item.id)
+  const [edit, setEdit] = useState(false)
+  const initial = new Date(item.occurred_at)
+  const local = new Date(initial.getTime() - initial.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  const [value, setValue] = useState(local)
+  const [precision, setPrecision] = useState<OccurredPrecision>(item.occurred_precision === 'estimated' ? 'day' : item.occurred_precision)
+  const estimated = item.occurred_precision === 'estimated'
+  if (!edit)
+    return (
+      <p className="text-sm text-muted-foreground">
+        Seen {estimated ? 'about ' : ''}<b className="font-medium text-foreground">{formatOccurred(item.occurred_at, item.occurred_precision)}</b>
+        {estimated && ' (estimated)'}
+        {canChange && <> · <button type="button" className="underline underline-offset-2" onClick={() => setEdit(true)}>Change</button></>}
+      </p>
+    )
+  return (
+    <form className="flex flex-wrap items-end gap-2 text-sm" onSubmit={e => {
+      e.preventDefault()
+      update.mutate({ occurred_at: new Date(value).toISOString(), occurred_precision: precision, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone }, { onSuccess: () => setEdit(false) })
+    }}>
+      <label className="space-y-1"><span className="block text-xs text-muted-foreground">When did you see this?</span>
+        <input type="datetime-local" value={value} onChange={e => setValue(e.target.value)} required className="h-9 rounded-md border border-border bg-background px-3" />
+      </label>
+      <label className="space-y-1"><span className="block text-xs text-muted-foreground">How sure</span>
+        <select value={precision} onChange={e => setPrecision(e.target.value as OccurredPrecision)} className="h-9 rounded-md border border-border bg-background px-2">
+          {PRECISION_CHOICES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+        </select>
+      </label>
+      <Button type="submit" size="sm" disabled={update.isPending}>Save</Button>
+      <Button type="button" size="sm" variant="ghost" onClick={() => setEdit(false)}>Cancel</Button>
+      <ErrorNotice error={update.error} />
+    </form>
+  )
+}
+
 function Header({ item }: { item: ItemDetail }) {
   const { team, me } = useSession()
   const navigate = useNavigate()
@@ -140,6 +183,7 @@ function Header({ item }: { item: ItemDetail }) {
           {item.duration_ms != null && ` · ${clock(item.duration_ms)}`}
           {item.edited_at && ` · edited ${timeAgo(item.edited_at)}`}
         </p>
+        <SeenAt item={item} canChange={canChange} />
         <NoteAndTags item={item} />
         {item.error && <p className="text-sm text-warning">{item.error}</p>}
         <ErrorNotice error={update.error ?? del.error ?? share.error} />

@@ -3,13 +3,13 @@
 asks time-travel questions. Needs a running local stack and a user (tools/create-user.ts).
 
   HM_API=http://127.0.0.1:8080 HM_EMAIL=... HM_PASSWORD=... HM_TEAM=<uuid> python3 tools/e2e/time_travel.py
-Exit code 0 = every check passed. Seeds a fixed marker tag, so a re-run reuses earlier items (duplicates of
-text are allowed; we tag them and filter by ids we created in this run).
+Exit code 0 = every check passed. Each run creates a fresh team, so runs never see each other's items
+(HM_TEAM is not needed; the team also proves tenant isolation below).
 """
 import json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
 API = os.environ.get("HM_API", "http://127.0.0.1:8080")
-TEAM = os.environ["HM_TEAM"]
+TEAM = ""
 
 
 def call(method, path, body=None, token=None, team=True):
@@ -17,7 +17,7 @@ def call(method, path, body=None, token=None, team=True):
     req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
-    if team:
+    if team and TEAM:
         req.add_header("X-Team-Id", TEAM)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
@@ -36,6 +36,9 @@ def check(name, ok, detail=""):
 st, login = call("POST", "/v1/auth/login", {"email": os.environ["HM_EMAIL"], "password": os.environ["HM_PASSWORD"]}, team=False)
 assert st == 200, login
 tok = login["token"]
+st, t = call("POST", "/v1/teams", {"name": f"e2e-{int(time.time())}", "display_name": "E2E"}, tok, team=False)
+assert st in (200, 201), t
+TEAM = t["team"]["id"]
 
 run = str(int(time.time()))
 # Five years of history, a few items per month, one pinned moment we ask about later.
@@ -110,6 +113,25 @@ st, r = call("GET", "/v1/timeline/near?at=2023-01-01T00:00:00Z&local=2023-01-01T
 check("near: needs exactly one of at/local", st == 400, (st, r))
 st, r = call("GET", "/v1/timeline/day?date=2023-02-13&tz=Not/AZone", token=tok)
 check("day: unknown zone refused", st == 400, (st, r))
+
+# 7b. search with a time hint: same words seen in two different years; the hint picks the year, hides nothing
+a21 = save("zebra quartz marmalade", "2021-05-05T09:00:00Z")
+a23 = save("zebra quartz marmalade", "2023-05-05T09:00:00Z")
+ids = {a21["id"], a23["id"]}
+for _ in range(60):  # wait for the worker to index both
+    st, lst = call("GET", "/v1/items?limit=100", token=tok)
+    if all(i["status"] == "ready" for i in lst["items"] if i["id"] in ids): break
+    time.sleep(1)
+def ranked(near):
+    q = {"q": "zebra quartz marmalade", "limit": 10}
+    if near: q["near"] = near
+    st, r = call("GET", "/v1/search?" + urllib.parse.urlencode(q), token=tok)
+    return [x["item"]["id"] for x in r["results"] if x["item"]["id"] in ids]
+check("search: near 2023 puts the 2023 memory first", ranked("2023-05-01T00:00:00Z")[:1] == [a23["id"]])
+check("search: near 2021 puts the 2021 memory first", ranked("2021-05-01T00:00:00Z")[:1] == [a21["id"]])
+check("search: the hint hides nothing", set(ranked("2023-05-01T00:00:00Z")) == ids)
+st, r = call("GET", "/v1/search?q=x&near=yesterday", token=tok)
+check("search: bad near refused", st == 400, (st, r))
 
 # 8. tenant isolation: another team id returns nothing / forbidden
 st, r = call("GET", "/v1/timeline/near?at=2023-02-13T04:30:00Z", token=tok)

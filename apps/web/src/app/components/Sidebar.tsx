@@ -16,7 +16,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     items: [
       { to: '/', label: 'Library', icon: Library },
       { to: '/save', label: 'Save', icon: PlusCircle },
-      { to: '/timeline', label: 'Timeline', icon: CalendarDays },
+      { to: '/timeline', label: 'Time travel', icon: CalendarDays },
     ],
   },
   {

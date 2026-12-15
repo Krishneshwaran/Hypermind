@@ -380,6 +380,11 @@ def run_forever(database_url: str, qdrant: QdrantClient, embedder: Embedder, sto
                             last_knowledge = time.time()
                             knowledge.run(conn)
                         stop.wait(poll_seconds)
-        except psycopg.OperationalError:
-            log.exception("database connection lost; reconnecting")
+        except psycopg.Error:
+            # Connection lost, or the schema changed under a cached plan (a migration added a column while this
+            # connection was open: "cached plan must not change result type"). A fresh connection fixes both.
+            log.exception("database error in the job loop; reconnecting")
             stop.wait(5)
+        except Exception:  # noqa: BLE001 - the job loop must never die; a dead loop leaves every item queued forever
+            log.exception("unexpected error in the job loop; restarting it")
+            stop.wait(10)

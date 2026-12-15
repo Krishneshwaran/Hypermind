@@ -26,7 +26,20 @@ export type ItemSummary = {
   tags: string[]
   saved_by: { user_id: string; display_name: string }
   created_at: string
+  /** When the person saw it (docs/18 section 4); equals created_at for older items. */
+  occurred_at: string
+  occurred_precision: OccurredPrecision
   cluster: { id: string; label: string } | null
+}
+
+export type OccurredPrecision = 'minute' | 'hour' | 'day' | 'month' | 'year' | 'estimated'
+export type Granularity = 'day' | 'month' | 'year'
+export type NearItem = { item: ItemSummary; offset_seconds: number; relation: 'before' | 'at' | 'after' }
+export type NearResult = { at: string; window: string; exact_count: number; items: NearItem[] }
+export type DayView = {
+  date: string; tz: string; total: number
+  hours: { hour: number; items: ItemSummary[] }[]
+  previous_day: string | null; next_day: string | null
 }
 
 export type Chunk = {

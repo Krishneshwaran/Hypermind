@@ -96,7 +96,7 @@ impl ApiError {
         Self::new(
             StatusCode::CONFLICT,
             "needs_migration",
-            "this feature needs database migration 0008 (tools/migrate.ts)",
+            "this feature needs a newer database migration (run tools/migrate.ts)",
         )
     }
     pub fn too_large(message: impl Into<String>) -> Self {

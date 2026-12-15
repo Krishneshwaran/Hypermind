@@ -654,6 +654,36 @@ pub fn find_urls(content: &str) -> Vec<String> {
     out
 }
 
+/// When each link was bookmarked, from a Netscape bookmarks file (`<A HREF="..." ADD_DATE="1672531200">`, Unix seconds).
+/// That is the best available "when I saw it" for an import (docs/18 section 4.2); other formats give none.
+pub fn find_bookmark_dates(content: &str) -> std::collections::HashMap<String, DateTime<Utc>> {
+    let lower = content.to_ascii_lowercase();
+    let mut out = std::collections::HashMap::new();
+    let mut from = 0;
+    while let Some(p) = lower[from..].find("<a ") {
+        let start = from + p;
+        let end = lower[start..].find('>').map(|e| start + e).unwrap_or(lower.len());
+        let tag = &content[start..end];
+        let tag_lower = &lower[start..end];
+        let attr = |name: &str| -> Option<&str> {
+            let key = format!("{name}=\"");
+            let at = tag_lower.find(&key)? + key.len();
+            let close = tag[at..].find('"')?;
+            Some(&tag[at..at + close])
+        };
+        if let (Some(href), Some(secs)) = (attr("href"), attr("add_date"))
+            && let Ok(secs) = secs.trim().parse::<i64>()
+            && let Some(t) = DateTime::from_timestamp(secs, 0)
+            && t.timestamp() > 631_152_000 // after 1990: some exporters write 0 or a placeholder
+            && t <= Utc::now()
+        {
+            out.insert(href.replace("&amp;", "&"), t);
+        }
+        from = end.max(start + 3);
+    }
+    out
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportBody {
@@ -675,7 +705,10 @@ pub async fn import(
         return Err(ApiError::invalid("no links found in this file"));
     }
     let (mut created, mut duplicates, mut invalid) = (0, 0, 0);
+    // Bookmark dates become the time the person saw each link; only possible from migration 0009 on.
+    let dates = if crate::schema::level(&st).await? >= 9 { find_bookmark_dates(&b.content) } else { Default::default() };
     for url in urls.iter().take(MAX_IMPORT) {
+        let seen = dates.get(url).copied();
         let res = create_item_core(
             &st,
             ctx.team_id,
@@ -689,7 +722,9 @@ pub async fn import(
                 tags: b.tags.clone(),
                 type_hint: None,
                 collection_id: None,
-            ..Default::default()
+                occurred_at: seen,
+                occurred_precision: seen.map(|_| "estimated".to_string()),
+                ..Default::default()
             },
         )
         .await;
@@ -825,6 +860,17 @@ pub async fn inbound_email(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bookmark_dates_are_read_from_netscape_files() {
+        let html = r#"<DL><p><DT><A HREF="https://example.com/a?x=1&amp;y=2" ADD_DATE="1676268600" ICON="x">A</A>
+            <DT><A HREF="https://example.com/b" ADD_DATE="0">B</A><DT><a href="https://example.com/c">C</a>"#;
+        let d = super::find_bookmark_dates(html);
+        assert_eq!(d.get("https://example.com/a?x=1&y=2").map(|t| t.timestamp()), Some(1_676_268_600));
+        assert!(!d.contains_key("https://example.com/b"), "a zero date is a placeholder");
+        assert!(!d.contains_key("https://example.com/c"), "no date given");
+    }
+
+
     use super::*;
 
     #[test]

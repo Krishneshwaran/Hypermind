@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './client'
 import type {
-  AskMode, AskResponse, Capabilities, ItemDetail, ItemList, ItemSummary, ItemType, LlmModel, LlmProviderId, Me, People,
+  AskMode, AskResponse, Capabilities, DayView, Granularity, ItemDetail, OccurredPrecision, ItemList, ItemSummary, ItemType, LlmModel, LlmProviderId, Me, NearResult, People,
   Recap, ReviewCard, SearchResult, TeamSettings, TeamWithRole, TimelineDay, Topic, TopicPage,
 } from './types'
 
@@ -102,6 +102,10 @@ export type ItemPatch = {
   title?: string
   text?: string
   speaker_names?: Record<string, string>
+  /** When the person saw it (docs/18 section 4.2). */
+  occurred_at?: string
+  occurred_precision?: OccurredPrecision
+  time_zone?: string
 }
 
 export function useUpdateItem(team: string, id: string) {
@@ -234,13 +238,30 @@ export const useAsk = () =>
 
 // ------------------------------------------------------------------ library (docs/17)
 
-export const useTimeline = (team: string, since: string, until: string) =>
+/** The viewer's IANA time zone, so "a day" matches their calendar (daylight saving included). */
+export const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+
+export const useTimeline = (team: string, since: string, until: string, granularity: Granularity = 'day') =>
   useQuery({
-    queryKey: ['timeline', team, since, until],
+    queryKey: ['timeline', team, since, until, granularity],
     queryFn: () => {
-      const p = new URLSearchParams({ since, until, tz_offset_min: String(-new Date().getTimezoneOffset()) })
+      const p = new URLSearchParams({ since, until, tz: LOCAL_TZ, granularity })
       return api<{ days: TimelineDay[] }>(`/v1/timeline?${p}`).then(r => r.days)
     },
+  })
+
+/** The items closest in time to a wall-clock moment ("2023-02-13T10:00"), read in the viewer's zone. */
+export const useTimeNear = (team: string, local: string | null) =>
+  useQuery({
+    queryKey: ['timeline-near', team, local],
+    enabled: !!local,
+    queryFn: () => api<NearResult>(`/v1/timeline/near?${new URLSearchParams({ local: `${local}:00`, tz: LOCAL_TZ, limit: '12' })}`),
+  })
+
+export const useTimelineDay = (team: string, date: string) =>
+  useQuery({
+    queryKey: ['timeline-day', team, date],
+    queryFn: () => api<DayView>(`/v1/timeline/day?${new URLSearchParams({ date, tz: LOCAL_TZ })}`),
   })
 
 export const usePeople = (team: string) => useQuery({ queryKey: ['people', team], queryFn: () => api<People>('/v1/people') })

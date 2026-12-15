@@ -306,3 +306,45 @@ def test_classify_audio_links():
 
     assert classify_url("https://example.com/ep1.mp3") == "audio"
     assert classify_url("https://soundcloud.com/artist/track") == "audio"
+
+
+def test_job_loop_survives_a_schema_change_error(monkeypatch):
+    """A migration that adds a column breaks cached plans on open connections; the loop must reconnect, not die."""
+    import threading
+
+    import psycopg
+
+    from hypermind_worker import jobs
+
+    calls = {"connect": 0}
+    stop = threading.Event()
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_connect(*a, **k):
+        calls["connect"] += 1
+        return FakeConn()
+
+    def fake_process_one(conn, qdrant, embedder):
+        if calls["connect"] == 1:
+            raise psycopg.errors.FeatureNotSupported("cached plan must not change result type")
+        stop.set()  # second connection works: stop the loop
+        return 1
+
+    monkeypatch.setattr(jobs.psycopg, "connect", fake_connect)
+    monkeypatch.setattr(jobs, "process_one", fake_process_one)
+    monkeypatch.setattr(stop, "wait", lambda *_: False)
+
+    class Q:
+        pass
+
+    import hypermind_worker.qdrant_setup as qs
+
+    monkeypatch.setattr(qs, "ensure_indexes", lambda q: [])
+    jobs.run_forever("postgresql://x", Q(), object(), stop)
+    assert calls["connect"] == 2

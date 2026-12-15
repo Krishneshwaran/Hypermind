@@ -643,6 +643,16 @@ paths:
           in: query
           description: Comma-separated item types.
           schema: { type: string }
+        - name: near
+          in: query
+          description: |
+            A moment (RFC 3339) the memory is roughly from. Results seen close to it rank higher (up to +50 % score,
+            fading over `near_days`); none are removed (docs/18 section 4.3).
+          schema: { type: string, format: date-time }
+        - name: near_days
+          in: query
+          description: How wide "close" is, in days.
+          schema: { type: number, minimum: 0.01, maximum: 3650, default: 30 }
         - name: saved_by
           in: query
           schema: { type: string }
