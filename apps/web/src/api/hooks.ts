@@ -319,7 +319,7 @@ export function useImport() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (body: { content: string; tags: string[] }) =>
-      api<{ found: number; created: number; duplicates: number; invalid: number; skipped: number }>('/v1/import', {
+      api<{ found: number; created: number; with_times: number; duplicates: number; invalid: number; skipped: number; stopped_by_quota: string | null }>('/v1/import', {
         method: 'POST',
         body: JSON.stringify(body),
       }),

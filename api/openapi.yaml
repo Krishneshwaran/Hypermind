@@ -1356,8 +1356,14 @@ paths:
     post:
       tags: [library]
       operationId: importBookmarks
-      summary: Save every link in a bookmarks export (browser HTML, Pocket / Raindrop / Reddit / X CSV, or a plain list)
-      description: At most 300 links per call; duplicates are skipped. Files up to 5 MB.
+      summary: "Save every link in an export: browser bookmarks, Pocket or Raindrop CSV, YouTube watch history, Instagram saved posts, or a plain list"
+      description: |
+        Reads Netscape bookmark HTML, Chrome and Firefox bookmark JSON, CSV with a `url` column (Pocket, Raindrop and others),
+        YouTube watch history (Google Takeout JSON), Instagram saved and liked posts ("Download your information" JSON), and
+        plain lists of links. When the export records when each link was saved or watched, that time becomes the item's
+        `occurred_at` (from migration 0009), so history lands on the right days of the timeline.
+        At most 2,000 links per call and 25 MB; duplicates are skipped. The plan's monthly item limit still applies: the
+        import stops there and says so in `stopped_by_quota`.
       parameters:
         - $ref: "#/components/parameters/TeamHeader"
       requestBody:
@@ -1384,6 +1390,8 @@ paths:
                   duplicates: { type: integer }
                   invalid: { type: integer }
                   skipped: { type: integer }
+                  with_times: { type: integer, description: Items placed on the day the export says they were saved or watched. }
+                  stopped_by_quota: { type: [string, "null"], description: The plan limit that ended the import early. }
         "400": { $ref: "#/components/responses/InvalidRequest" }
 
   /v1/inbound:

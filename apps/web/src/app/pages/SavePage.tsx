@@ -118,7 +118,7 @@ export function SavePage() {
           results.push({
             input: `${r.found} links found`,
             ok: r.created > 0 || r.duplicates > 0,
-            message: `${r.created} saved, ${r.duplicates} already saved${r.invalid ? `, ${r.invalid} not valid` : ''}${r.skipped ? `, ${r.skipped} over the 300 limit` : ''}`,
+            message: `${r.created} saved${r.with_times ? ` (${r.with_times} placed on the day you saved or watched them)` : ''}, ${r.duplicates} already saved${r.invalid ? `, ${r.invalid} not valid` : ''}${r.skipped ? `, ${r.skipped} left over: import the file again` : ''}${r.stopped_by_quota ? `. Stopped: ${r.stopped_by_quota}` : ''}`,
           })
         } catch (err) {
           results.push(failure(err, 'Import'))
@@ -200,14 +200,14 @@ export function SavePage() {
                 <label className="block space-y-1.5">
                   <span className="text-sm font-medium">Bookmarks export</span>
                   <Textarea value={importText} onChange={e => setImportText(e.target.value)} rows={6} className="font-mono text-xs"
-                    placeholder="Paste a browser bookmarks HTML file, a Pocket / Raindrop / Reddit / X CSV export, or any list of links" />
+                    placeholder="Paste or choose an export: browser bookmarks (HTML or JSON), Pocket or Raindrop CSV, YouTube watch history or Instagram saved posts (JSON from Google Takeout / Instagram 'Download your information'), or any list of links" />
                 </label>
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground underline">
                   <input type="file" accept=".html,.htm,.csv,.json,.txt" className="sr-only"
                     onChange={async e => { const f = e.target.files?.[0]; if (f) setImportText(await f.text()) }} />
                   or choose the file
                 </label>
-                <p className="text-xs text-muted-foreground">Up to 300 links per import; links already saved are skipped.</p>
+                <p className="text-xs text-muted-foreground">Up to 2,000 links per import. Exports that record when you saved or watched something put each item on that day in Time travel. Links already saved are skipped; your plan's monthly limit still applies.</p>
               </div>
             )}
 

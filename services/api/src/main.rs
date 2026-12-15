@@ -8,6 +8,7 @@ mod authflows;
 mod billing;
 mod error;
 mod events;
+mod import_formats;
 mod items;
 mod items_edit;
 mod library;

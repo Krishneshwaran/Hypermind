@@ -620,7 +620,7 @@ pub async fn forget_range(
 
 // ------------------------------------------------------------------ bookmark import (17 section 3.6)
 
-pub const MAX_IMPORT: usize = 300;
+pub const MAX_IMPORT: usize = 2000;
 
 /// Every http(s) URL in a Netscape bookmarks file, CSV export (Pocket, Raindrop, Reddit, X), JSON or
 /// plain list, in order, without duplicates.
@@ -697,48 +697,52 @@ pub async fn import(
     ctx: TeamCtx,
     Json(b): Json<ImportBody>,
 ) -> Result<Json<Value>, ApiError> {
-    if b.content.len() > 5 * 1024 * 1024 {
-        return Err(ApiError::too_large("import files up to 5 MB"));
+    if b.content.len() > 25 * 1024 * 1024 {
+        return Err(ApiError::too_large("import files up to 25 MB"));
     }
-    let urls = find_urls(&b.content);
-    if urls.is_empty() {
+    let found = crate::import_formats::parse_any(&b.content);
+    if found.is_empty() {
         return Err(ApiError::invalid("no links found in this file"));
     }
-    let (mut created, mut duplicates, mut invalid) = (0, 0, 0);
-    // Bookmark dates become the time the person saw each link; only possible from migration 0009 on.
-    let dates = if crate::schema::level(&st).await? >= 9 { find_bookmark_dates(&b.content) } else { Default::default() };
-    for url in urls.iter().take(MAX_IMPORT) {
-        let seen = dates.get(url).copied();
+    let (mut created, mut duplicates, mut invalid, mut dated) = (0, 0, 0, 0);
+    // Saved / watched times become the time the person saw each link; only possible from migration 0009 on.
+    let with_times = crate::schema::level(&st).await? >= 9;
+    let mut stopped_by_quota = None;
+    for f in found.iter().take(MAX_IMPORT) {
+        let seen = f.when.filter(|_| with_times);
         let res = create_item_core(
             &st,
             ctx.team_id,
             &ctx.user_id,
             CreateItem {
-                url: Some(url.clone()),
-                upload_id: None,
-                text: None,
-                shared_text: None,
-                note: None,
+                url: Some(f.url.clone()),
                 tags: b.tags.clone(),
-                type_hint: None,
-                collection_id: None,
                 occurred_at: seen,
-                occurred_precision: seen.map(|_| "estimated".to_string()),
+                occurred_precision: seen.map(|_| f.precision.to_string()),
                 ..Default::default()
             },
         )
         .await;
         match res {
-            Ok(_) => created += 1,
+            Ok(_) => {
+                created += 1;
+                dated += seen.is_some() as i32;
+            }
             Err(e) if e.code() == "duplicate" => duplicates += 1,
             Err(e) if e.code() == "invalid_request" => invalid += 1,
+            // The plan's monthly limit: stop here and say how many went in, rather than failing the whole file.
+            Err(e) if e.code() == "quota_exceeded" => {
+                stopped_by_quota = Some(e.message().to_string());
+                break;
+            }
             Err(e) => return Err(e),
         }
     }
-    Ok(Json(
-        json!({ "found": urls.len(), "created": created, "duplicates": duplicates, "invalid": invalid,
-                     "skipped": urls.len().saturating_sub(MAX_IMPORT) }),
-    ))
+    Ok(Json(json!({
+        "found": found.len(), "created": created, "with_times": dated, "duplicates": duplicates, "invalid": invalid,
+        "skipped": found.len().saturating_sub(MAX_IMPORT.min(created as usize + duplicates as usize + invalid as usize)),
+        "stopped_by_quota": stopped_by_quota,
+    })))
 }
 
 // ------------------------------------------------------------------ forward-to email (17 section 3.5)

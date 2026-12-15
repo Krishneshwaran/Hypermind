@@ -133,6 +133,24 @@ check("search: the hint hides nothing", set(ranked("2023-05-01T00:00:00Z")) == i
 st, r = call("GET", "/v1/search?q=x&near=yesterday", token=tok)
 check("search: bad near refused", st == 400, (st, r))
 
+# 7c. importing history: the exported times become occurred_at, so years of history land on the right days
+yt = json.dumps([{"header": "YouTube", "title": "Watched Docker in 100 seconds", "titleUrl": f"https://www.youtube.com/watch?v=docker{run}", "time": "2021-06-15T09:00:00.000Z"},
+                 {"header": "YouTube", "title": "Watched Rust in 100 seconds", "titleUrl": f"https://www.youtube.com/watch?v=rust{run}", "time": "2019-03-01T18:30:00Z"}])
+st, r = call("POST", "/v1/import", {"content": yt}, tok)
+check("import: YouTube watch history, both dated", st == 200 and r["created"] == 2 and r["with_times"] == 2, (st, r))
+st, near = call("GET", "/v1/timeline/near?" + urllib.parse.urlencode({"at": "2021-06-15T09:00:00Z", "limit": 1}), token=tok)
+it = near["items"][0]["item"]
+check("import: the item sits on its watch day, not on the day of the import", near["window"] == "30m" and it["occurred_at"].startswith("2021-06-15T09:00") and it["created_at"].startswith("2026"), near["items"][0])
+check("import: watch times are exact to the minute", it["occurred_precision"] == "minute", it)
+html = '<DL><DT><A HREF="https://bm.example/a%s" ADD_DATE="1676268600">A</A></DL>' % run
+st, r = call("POST", "/v1/import", {"content": html}, tok)
+check("import: bookmark file with ADD_DATE", st == 200 and r["created"] == 1 and r["with_times"] == 1, (st, r))
+csv = "title,url,time_added,tags,status\nHello,https://pocket.example/%s,1600000000,,unread\n" % run
+st, r = call("POST", "/v1/import", {"content": csv}, tok)
+check("import: Pocket CSV", st == 200 and r["created"] == 1 and r["with_times"] == 1, (st, r))
+st, r = call("POST", "/v1/import", {"content": "no links in here"}, tok)
+check("import: a file without links is refused clearly", st == 400, (st, r))
+
 # 8. tenant isolation: another team id returns nothing / forbidden
 st, r = call("GET", "/v1/timeline/near?at=2023-02-13T04:30:00Z", token=tok)
 other = "00000000-0000-0000-0000-000000000099"
