@@ -1,6 +1,6 @@
 # 18 — Plan: from hackathon project to a sellable SaaS "second brain"
 
-Status: **plan, written 2026-12-15, nothing built from it yet.** Goal: take HyperMind from "works end to
+Status: **plan written 2026-12-15; phases 0-5 and most of 6-7 were then built and tested the same night: see [work-log.md](work-log.md) for what exists, how it was verified and what still needs a person.** Goal: take HyperMind from "works end to
 end in development" (README status) to a product that can be sold as a subscription service, and do it
 in phases that each end with something tested.
 

@@ -88,17 +88,31 @@ The mobile apps are covered in [`apps/ios/`](apps/ios/README.md) and [`apps/andr
 ### Tests
 
 ```sh
-cd services/api && cargo test
-cd services/worker && uv run pytest
+cd services/api && cargo test                 # 81 unit tests
+cd services/worker && uv run pytest           # 142 tests
+cd apps/web && bun run build                  # type check + build
+
+# End to end, against a real local stack (Postgres, Qdrant, the worker, a local S3, the API):
+tools/local-stack.sh up                        # Linux: Postgres 16 + Qdrant + migrations (see the script for what it needs)
+tools/e2e/run_all.sh                           # time travel, visual recall, accounts, tenant isolation, billing, admin, OAuth, API tokens
 ```
 
 ## Status
 
-Working end to end in development: saving, extraction, hybrid search, MCP tools and the three apps. Still in progress:
+Working end to end in development and covered by tests: saving, extraction, hybrid search, MCP tools, the web app, accounts and
+teams, billing (against a stand-in), operations tooling. Since 2026-12-15 the product also has:
 
-- production sign-in (development tokens are used today);
-- file and image uploads from the apps;
-- the map and MCP-token screens in the web app.
+- **Time travel**: every item knows when you *saw* it, not only when you saved it; jump to any date and time, zoom years to hours.
+- **Recall**: find something from a vague memory ("a black screen with a countdown, about 3 months ago"); each result says why.
+- **Accounts for strangers**: sign-up, email confirmation, password reset, two-factor, Google and GitHub sign-in, devices, teams and invitations, delete-my-account.
+- **Plans and quotas**: Free / Pro / Team / Business, Stripe checkout and portal, monthly limits with clear 402 answers.
+- **Operations**: operator console, metrics, backups with a tested restore, index rebuild from Postgres, Docker files, runbooks.
+- **Imports** with original dates (bookmarks, Pocket, Raindrop, YouTube history, Instagram saved posts) and a REST API for integrations (personal tokens).
+- A public landing page, accessibility checked (0 axe violations on 15 pages), legal drafts.
+
+Read [docs/work-log.md](docs/work-log.md) first: it lists what was built, how each part was tested, and what still needs a person
+(real payment, email, OAuth and hosting accounts; real-model measurement; a lawyer; the iOS and Android apps).
+The plan behind it is [docs/18-saas-plan.md](docs/18-saas-plan.md); running it is [docs/19-operations.md](docs/19-operations.md).
 
 Open items are tracked in [docs/15-open-decisions.md](docs/15-open-decisions.md).
 
