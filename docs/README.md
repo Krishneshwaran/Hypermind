@@ -18,6 +18,7 @@ statement is in [`problem-statement/`](problem-statement/).
 | 15 | [Open decisions](15-open-decisions.md) | Everything not yet decided or verified |
 | 16 | [Reel understanding plan](16-reel-understanding-plan.md) | Upgrade plan: capture everything in a reel, cloud + local audio and video models, audio items, timeline storage |
 | 17 | [Roadmap](17-roadmap.md) | "A mind of everything I see": capture, recall, resurfacing, using knowledge, privacy; priorities P1-P4 |
+| 18 | [SaaS plan](18-saas-plan.md) | From hackathon project to a sellable SaaS: time model, visual recall, accounts, billing, operations, privacy, phases |
 | — | [Ideation (LaTeX)](ideation/ideation.tex) · [PDF](ideation/ideation.pdf) | Everything ideated 12-14 Dec 2026: Ask, map, reels, audio, video, text, roadmap, memory and connectors |
 
 Documents are numbered across both folders so that references such as "see 04 §3.7"
