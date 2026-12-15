@@ -28,6 +28,8 @@ pub struct Me {
     email_verified: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mfa_enabled: Option<bool>,
+    /// May open the operator console (`ADMIN_EMAILS`).
+    is_admin: bool,
 }
 
 pub async fn me(State(st): State<AppState>, user: AuthUser) -> Result<Json<Me>, ApiError> {
@@ -57,7 +59,9 @@ pub async fn me(State(st): State<AppState>, user: AuthUser) -> Result<Json<Me>, 
         }
         _ => None,
     };
+    let is_admin = crate::admin::is_admin(&st, &user.user_id).await?;
     Ok(Json(Me {
+        is_admin,
         email: account.as_ref().map(|a| a.0.clone()),
         email_verified: account.as_ref().map(|a| a.1),
         mfa_enabled: account.as_ref().map(|a| a.2),

@@ -1,6 +1,7 @@
 //! HyperMind Rust API (docs/architecture/04-api-spec.md, api/openapi.yaml).
 
 mod account;
+mod admin;
 mod ask;
 mod auth;
 mod authflows;
@@ -102,6 +103,11 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/auth/mfa/enable", post(authflows::mfa_enable))
         .route("/v1/auth/mfa/disable", post(authflows::mfa_disable))
         .route("/v1/me", get(account::me).delete(authflows::delete_account))
+        .route("/v1/admin/overview", get(admin::overview))
+        .route("/v1/admin/users", get(admin::users))
+        .route("/v1/admin/failures", get(admin::failures))
+        .route("/v1/admin/teams/{team}/plan", post(admin::grant_plan))
+        .route("/v1/admin/items/{id}/retry", post(admin::retry_item))
         .route("/v1/billing", get(billing::current))
         .route("/v1/billing/plans", get(billing::list_plans))
         .route("/v1/billing/checkout", post(billing::checkout))

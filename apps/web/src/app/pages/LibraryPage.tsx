@@ -1,4 +1,4 @@
-﻿import { TYPE_LABEL } from '@/lib/format'
+import { TYPE_LABEL } from '@/lib/format'
 import { Loader2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -11,6 +11,7 @@ import { Drawer } from '@lucasmarkes/hairline/react'
 import { ErrorNotice, PageHeader } from '../components/common'
 import { HairlineState } from '../components/HairlineState'
 import { ItemCard } from '../components/ItemCard'
+import { GetStarted } from '../components/GetStarted'
 import { ResurfaceStrip } from './KnowledgePages'
 import { useSession } from '../session'
 
@@ -75,8 +76,9 @@ export function LibraryPage() {
       </div>
 
       {tag && (
-        <p className="text-sm">Tagged <b>#{tag}</b> Â· <button type="button" className="cursor-pointer underline" onClick={() => setParams({})}>show all</button></p>
+        <p className="text-sm">Tagged <b>#{tag}</b> · <button type="button" className="cursor-pointer underline" onClick={() => setParams({})}>show all</button></p>
       )}
+      {!tag && !types.length && !status && !q.isPending && <GetStarted itemCount={items.length} />}
       {!tag && !types.length && !status && <ResurfaceStrip />}
 
       <ErrorNotice error={q.error} />

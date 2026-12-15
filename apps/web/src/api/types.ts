@@ -11,7 +11,7 @@ export const ITEM_TYPES: ItemType[] = [
 ]
 
 export type TeamWithRole = { id: string; name: string; role: 'owner' | 'member'; kind?: 'team' | 'personal' }
-export type Me = { user_id: string; display_name: string; teams: TeamWithRole[]; email?: string; email_verified?: boolean; mfa_enabled?: boolean }
+export type Me = { user_id: string; display_name: string; teams: TeamWithRole[]; email?: string; email_verified?: boolean; mfa_enabled?: boolean; is_admin?: boolean }
 
 export type ItemSummary = {
   id: string

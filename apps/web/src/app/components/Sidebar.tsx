@@ -1,6 +1,6 @@
 import {
   BookOpen, Brain, CalendarDays, ChevronsUpDown, CreditCard, GraduationCap, Library, Lock, LogOut, Map, Newspaper, PlusCircle, Search,
-  Settings, Sparkles, Users,
+  Settings, Shield, Sparkles, Users,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
@@ -107,7 +107,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <ul className="space-y-0.5">{s.items.map(link)}</ul>
           </div>
         ))}
-        <ul className="space-y-0.5 border-t border-nav-border pt-3">{link({ to: '/settings', label: 'Settings', icon: Settings })}{link({ to: '/settings/team', label: team.kind === 'personal' ? 'Teams' : 'Members', icon: Users })}{link({ to: '/settings/billing', label: 'Plan and usage', icon: CreditCard })}{link({ to: '/settings/account', label: 'Account & security', icon: Lock })}</ul>
+        <ul className="space-y-0.5 border-t border-nav-border pt-3">{link({ to: '/settings', label: 'Settings', icon: Settings })}{link({ to: '/settings/team', label: team.kind === 'personal' ? 'Teams' : 'Members', icon: Users })}{link({ to: '/settings/billing', label: 'Plan and usage', icon: CreditCard })}{link({ to: '/settings/account', label: 'Account & security', icon: Lock })}{me.is_admin && link({ to: '/admin', label: 'Operator console', icon: Shield })}</ul>
       </nav>
 
       <div className="shrink-0 px-3 pb-3">

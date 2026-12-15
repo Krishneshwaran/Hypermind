@@ -19,6 +19,7 @@ import { SearchPage } from './pages/SearchPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { AuthFlow, VerifyEmail } from './pages/AuthPages'
 import { AccountPage } from './pages/AccountPage'
+import { AdminPage } from './pages/AdminPage'
 import { BillingPage } from './pages/BillingPage'
 import { JoinPage } from './pages/JoinPage'
 import { TeamMembersPage } from './pages/TeamMembersPage'
@@ -100,6 +101,7 @@ function Gate() {
           <Route path="settings" element={<SettingsPage />} />
           <Route path="settings/account" element={<AccountPage />} />
           <Route path="settings/billing" element={<BillingPage />} />
+          <Route path="admin" element={<AdminPage />} />
           <Route path="settings/team" element={<TeamMembersPage />} />
           <Route path="join/:code" element={<JoinPage />} />
           <Route path="verify-email" element={<VerifyEmail />} />
