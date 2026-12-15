@@ -6,7 +6,7 @@ what unblocks the most. Detail for each is in [work-log.md](work-log.md), [18-sa
 
 ## 1. Look at it (30 minutes)
 
-1. Branch `claude/saas-build-1797363241` on GitHub has everything (about 45 commits); `main` is untouched. Read `docs/work-log.md`, then
+1. Branch `claude/saas-build-1797363241` on GitHub has everything (22 commits); `main` is untouched. Read `docs/work-log.md`, then
    open a pull request when you are happy (nothing was opened for you).
 2. Run it: `tools/local-stack.sh up` needs Linux; on your machine the normal way (README "Getting started") works, plus `bun tools/migrate.ts`.
    Then `tools/e2e/run_all.sh` (Linux/macOS shell) runs the eight end-to-end suites.
