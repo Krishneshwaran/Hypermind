@@ -160,7 +160,7 @@ def store(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedder, it
     level = pipeline.schema_level(conn)
     domain = urlsplit(final_norm).hostname if final_norm else None
     parts = build_parts(item, ex, domain)
-    kinds = KIND_FALLBACK.get(level, KIND_FALLBACK[6])
+    kinds = KIND_FALLBACK.get(min(level, 8), KIND_FALLBACK[6])  # levels above 8 only add columns
     item_type = TYPE_FALLBACK.get(ex.item_type, ex.item_type) if level < 8 else ex.item_type
     chunk_vecs = embedder.embed_documents([(p.heading + "\n" if p.heading else "") + p.content for p in parts])
     item_vec = embedder.embed_documents([map_document(ex.title, item["note"], parts)])[0]
@@ -218,14 +218,25 @@ def store(conn: psycopg.Connection, qdrant: QdrantClient, embedder: Embedder, it
                                (item_id, team)).fetchone()
             old_keys += [old["k"]] if old and old["k"] else []
         conn.execute("DELETE FROM images WHERE item_id = %s AND team_id = %s", (item_id, team))
-        image_ids = [
-            str(conn.execute(
-                "INSERT INTO images (item_id, team_id, role, storage_key, frame_ms, width, height, ocr_text, description) "
-                "VALUES (%s, %s, 'frame', %s, %s, %s, %s, %s, %s) RETURNING id",
-                (item_id, team, key, f.frame_ms, f.width, f.height, f.ocr_text or None, f.description),
-            ).fetchone()["id"])
-            for f, key in zip(ex.frames, frame_keys)
-        ]
+        if level >= 10:  # migration 0010: what each frame looks like (visual.py)
+            image_ids = [
+                str(conn.execute(
+                    "INSERT INTO images (item_id, team_id, role, storage_key, frame_ms, width, height, ocr_text, description, "
+                    "visual_tags, visual_caption) VALUES (%s, %s, 'frame', %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                    (item_id, team, key, f.frame_ms, f.width, f.height, f.ocr_text or None, f.description,
+                     list(getattr(f, "visual_tags", [])), getattr(f, "visual_caption", None)),
+                ).fetchone()["id"])
+                for f, key in zip(ex.frames, frame_keys)
+            ]
+        else:
+            image_ids = [
+                str(conn.execute(
+                    "INSERT INTO images (item_id, team_id, role, storage_key, frame_ms, width, height, ocr_text, description) "
+                    "VALUES (%s, %s, 'frame', %s, %s, %s, %s, %s, %s) RETURNING id",
+                    (item_id, team, key, f.frame_ms, f.width, f.height, f.ocr_text or None, f.description),
+                ).fetchone()["id"])
+                for f, key in zip(ex.frames, frame_keys)
+            ]
         common = (item_type, ex.title, ex.author, published, domain, ex.duration_ms, thumbnail_key,
                   ex.summary, Json(ex.card) if ex.card else None)
         if level >= 8:

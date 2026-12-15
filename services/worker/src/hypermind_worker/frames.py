@@ -9,7 +9,7 @@ Frames are saved as WebP at <= 720 px (smaller than JPEG at the same quality, V3
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 SAMPLE_FPS = 4.0
@@ -30,6 +30,8 @@ class KeyFrame:
     scene_start: bool
     ocr_text: str = ""
     description: str | None = None
+    visual_tags: list[str] = field(default_factory=list)  # visual.py, migration 0010
+    visual_caption: str | None = None
 
 
 def _pixels(img) -> list[int]:

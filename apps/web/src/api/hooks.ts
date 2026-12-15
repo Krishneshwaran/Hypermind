@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './client'
 import type {
-  AskMode, AskResponse, Capabilities, DayView, Granularity, ItemDetail, OccurredPrecision, ItemList, ItemSummary, ItemType, LlmModel, LlmProviderId, Me, NearResult, People,
+  AskMode, AskResponse, Capabilities, DayView, Granularity, ItemDetail, OccurredPrecision, RecallInterpreted, RecallResult, ItemList, ItemSummary, ItemType, LlmModel, LlmProviderId, Me, NearResult, People,
   Recap, ReviewCard, SearchResult, TeamSettings, TeamWithRole, TimelineDay, Topic, TopicPage,
 } from './types'
 
@@ -163,6 +163,15 @@ export const useSearch = (team: string, q: string, mode: SearchMode, types: Item
       for (const [k, v] of Object.entries(extra)) if (v) p.set(k, v)
       return api<{ results: SearchResult[] }>(`/v1/search?${p}`).then(r => r.results)
     },
+    staleTime: 60_000,
+  })
+
+/** Find something from a vague memory: picture, rough time, kind of thing, a few words (docs/18 section 5). */
+export const useRecall = (team: string, q: string) =>
+  useQuery({
+    queryKey: ['recall', team, q],
+    enabled: q.trim().length > 0,
+    queryFn: () => api<{ interpreted: RecallInterpreted; results: RecallResult[] }>(`/v1/recall?${new URLSearchParams({ q, limit: '12' })}`),
     staleTime: 60_000,
   })
 

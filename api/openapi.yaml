@@ -948,6 +948,68 @@ paths:
                         count: { type: integer }
                         types: { type: object, additionalProperties: { type: integer } }
 
+  /v1/recall:
+    get:
+      tags: [search]
+      operationId: recall
+      summary: Find something from a vague memory (what it looked like, roughly when, what kind, a few words)
+      description: |
+        "A black screen with a countdown, about 3 months ago." The question is read for clues: picture clues
+        (dark screen, red background, countdown, lots of text, code on screen; from migration 0010), a time
+        ("3 months ago", "in March 2023", "last summer"; from migration 0009) and a kind ("reel", "screenshot").
+        Results are ranked by meaning, picture, time and kind together, and each says why it matched. A wrong time
+        guess only lowers a result, it never hides it. `interpreted` shows what was understood so a client can
+        let the person correct it.
+      parameters:
+        - $ref: "#/components/parameters/TeamHeader"
+        - { name: q, in: query, required: true, description: "1-500 characters.", schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 30, default: 10 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [interpreted, results]
+                properties:
+                  interpreted:
+                    type: object
+                    required: [query, visual, kinds, time, visual_available]
+                    properties:
+                      query: { type: string, description: The question without its time words. }
+                      visual: { type: array, items: { type: string, enum: [dark_screen, light_screen, colorful, high_contrast, title_card, timer, numbers_only, text_heavy, code_like, colour_red, colour_orange, colour_yellow, colour_green, colour_blue, colour_purple, colour_pink] } }
+                      kinds: { type: array, items: { type: string } }
+                      time:
+                        oneOf:
+                          - type: object
+                            required: [phrase, center, spread_days]
+                            properties:
+                              phrase: { type: string }
+                              center: { type: string, format: date-time }
+                              spread_days: { type: number }
+                          - type: "null"
+                      visual_available: { type: boolean, description: False until migration 0010 is applied. }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [item, score, match, why]
+                      properties:
+                        item: { $ref: "#/components/schemas/ItemSummary" }
+                        score: { type: number }
+                        match: { type: object }
+                        why:
+                          type: array
+                          items:
+                            type: object
+                            required: [kind, detail]
+                            properties:
+                              kind: { type: string, enum: [meaning, visual, time, kind] }
+                              detail: { type: string }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
   /v1/timeline/near:
     get:
       tags: [library]

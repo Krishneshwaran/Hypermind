@@ -33,6 +33,12 @@ export type ItemSummary = {
 }
 
 export type OccurredPrecision = 'minute' | 'hour' | 'day' | 'month' | 'year' | 'estimated'
+export type RecallWhy = { kind: 'meaning' | 'visual' | 'time' | 'kind'; detail: string }
+export type RecallResult = SearchResult & { why: RecallWhy[] }
+export type RecallInterpreted = {
+  query: string; visual: string[]; kinds: string[]; visual_available: boolean
+  time: { phrase: string; center: string; spread_days: number } | null
+}
 export type Granularity = 'day' | 'month' | 'year'
 export type NearItem = { item: ItemSummary; offset_seconds: number; relation: 'before' | 'at' | 'after' }
 export type NearResult = { at: string; window: string; exact_count: number; items: NearItem[] }

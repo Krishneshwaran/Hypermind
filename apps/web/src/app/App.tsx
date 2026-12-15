@@ -10,6 +10,7 @@ import { Shell } from './components/Shell'
 import { AskPage } from './pages/AskPage'
 import { ItemPage } from './pages/ItemPage'
 import { PeoplePage, RecapsPage, ReviewPage, TopicPage, TopicsPage } from './pages/KnowledgePages'
+import { RecallPage } from './pages/RecallPage'
 import { TimelinePage } from './pages/TimelinePage'
 import { LibraryPage } from './pages/LibraryPage'
 import { MapPage } from './pages/MapPage'
@@ -82,6 +83,7 @@ function Gate() {
           <Route index element={<LibraryPage />} />
           <Route path="save" element={<SavePage />} />
           <Route path="search" element={<SearchPage />} />
+          <Route path="recall" element={<RecallPage />} />
           <Route path="ask" element={<AskPage />} />
           <Route path="timeline" element={<TimelinePage />} />
           <Route path="topics" element={<TopicsPage />} />

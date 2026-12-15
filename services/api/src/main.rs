@@ -10,6 +10,7 @@ mod items_edit;
 mod library;
 mod map;
 mod mcp;
+mod recall;
 mod schema;
 mod search;
 mod sessions;
@@ -107,6 +108,7 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/timeline", get(timeline::zoom))
         .route("/v1/timeline/near", get(timeline::near))
         .route("/v1/timeline/day", get(timeline::day))
+        .route("/v1/recall", get(recall::recall))
         .route("/v1/people", get(library::people))
         .route("/v1/topics", get(library::topics))
         .route("/v1/topics/{id}", get(library::topic))
@@ -445,6 +447,7 @@ mod tests {
             ("GET", "/v1/timeline"),
             ("GET", "/v1/timeline/near"),
             ("GET", "/v1/timeline/day"),
+            ("GET", "/v1/recall"),
             ("GET", "/v1/topics"),
             ("GET", "/v1/recaps"),
             ("GET", "/v1/resurface"),

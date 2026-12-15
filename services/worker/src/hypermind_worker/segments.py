@@ -100,7 +100,8 @@ def video_segments(duration_ms: int, scene_starts: list[int], transcript: Transc
         seg = Segment(a, b, said=_join(words), speaker=_dominant_speaker(words),
                       on_screen=_dedupe([f.ocr_text for f in fr if getattr(f, "ocr_text", "")] +
                                         [s.on_screen_text for s in overlapping if s.on_screen_text]),
-                      shown=_dedupe([s.text() for s in overlapping]),
+                      shown=_dedupe([s.text() for s in overlapping] +
+                                    [f.visual_caption for f in fr if getattr(f, "visual_caption", None)]),
                       sounds=sorted({e.label for e in (transcript.events if transcript else []) if e.start_ms < b and e.end_ms > a}),
                       frame_ms=[f.frame_ms for f in fr])
         if not seg.empty():

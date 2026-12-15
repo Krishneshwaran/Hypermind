@@ -17,7 +17,7 @@ from pathlib import Path
 import psycopg
 
 from hypermind_worker import frames as keyframes
-from hypermind_worker import llm, media, meta, segments, storage, textitems, transcript, video
+from hypermind_worker import llm, media, meta, segments, storage, textitems, transcript, video, visual
 from hypermind_worker.extract import Extracted, Part, split_paragraphs
 
 log = logging.getLogger("hypermind.pipeline")
@@ -54,8 +54,10 @@ def schema_level(conn: psycopg.Connection) -> int:
         rows = {r["k"] for r in conn.execute(
             "SELECT table_name || '.' || column_name AS k FROM information_schema.columns "
             "WHERE table_schema = 'public' AND ((table_name = 'items' AND column_name = 'source_meta') "
+            "OR (table_name = 'images' AND column_name = 'visual_tags') "
             "OR (table_name = 'team_settings' AND column_name IN ('team_id', 'audio_provider')))").fetchall()}
-        _schema_cache = 8 if {"items.source_meta", "team_settings.audio_provider"} <= rows else 7 if "team_settings.team_id" in rows else 6
+        base = 8 if {"items.source_meta", "team_settings.audio_provider"} <= rows else 7 if "team_settings.team_id" in rows else 6
+        _schema_cache = 10 if base == 8 and "images.visual_tags" in rows else base  # 10 = migration 0010 (visual tags)
     return _schema_cache
 
 
@@ -108,8 +110,9 @@ def _ocr(frames: list) -> None:
         except Exception:  # noqa: BLE001 - OCR is best effort per frame
             log.warning("OCR failed for %s", f.path.name, exc_info=True)
             f.ocr_text = ""
-        if sum(ch.isalpha() for ch in f.ocr_text) < 3:
-            f.ocr_text = ""  # noise like "000000"
+        if sum(ch.isalpha() for ch in f.ocr_text) < 3 and not visual.has_timer_text(f.ocr_text):
+            f.ocr_text = ""  # noise like "000000"; but a clock like 00:10:23 is a countdown people remember
+    visual.annotate(frames)
 
 
 def _title(info_title: str | None, caption: str | None) -> str | None:
@@ -338,6 +341,8 @@ def extract_image(path: Path, workdir: Path, cfg: TeamConfig, title: str | None,
         except llm.LlmError as e:
             notes.append(f"Image description skipped: {e}")
     parts = [Part("ocr", f.ocr_text)] if f.ocr_text else []
+    if f.visual_caption and not f.description and cfg.schema >= 7:
+        parts.append(Part("visual", f.visual_caption))  # what the picture looks like, searchable as text
     if f.description:
         parts.append(Part("visual", f.description) if cfg.schema >= 7 else Part("body", f.description))
     ex = Extracted("ui_reference", title or textitems.title_for(f.ocr_text), None, None, parts,

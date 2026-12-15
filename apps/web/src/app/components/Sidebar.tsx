@@ -23,6 +23,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     title: 'Recall',
     items: [
       { to: '/search', label: 'Search', icon: Search },
+      { to: '/recall', label: 'Recall', icon: Brain },
       { to: '/ask', label: 'Ask', icon: Sparkles },
       { to: '/map', label: 'Map', icon: Map },
       { to: '/people', label: 'People', icon: Users },
